@@ -17,7 +17,7 @@ status: accepted
   that only one subpath uses (kysely, graphile-worker, `@effect/sql-pg`) is an
   optional peer dependency.
 - A release is a commit that holds the built `dist/`, tagged `v<semver>`, as
-  alphatab-kit does: production Docker installs run with `--ignore-scripts`,
+  gigbag.js does: production Docker installs run with `--ignore-scripts`,
   so the package cannot build itself on install.
 
 Why one package: a git dependency installs the repository root (tested with
