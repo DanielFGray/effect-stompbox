@@ -4,6 +4,14 @@ import * as Reactivity from 'effect/reactivity/Reactivity'
 import type { SqlClient } from 'effect/sql/SqlClient'
 
 /**
+ * What `PgClient.make` returns: a `PgClient` that also carries `SqlClient`'s
+ * tag, so an app can `Effect.provideService(SqlClient, pool)`. From
+ * @effect/sql-pg 4.1.3, `PgClient` alone extends `SqlClient.Base`, not
+ * `SqlClient`, and only this intersection matches the runtime value.
+ */
+type PoolClient = PgClient.PgClient & SqlClient
+
+/**
  * A pool configured by `<prefix>_URL` and the optional `<prefix>_POOL_SIZE`.
  * Declared before the services, whose static layers call it while the classes
  * are defined.
@@ -20,7 +28,7 @@ const pool = Effect.fnUntraced(function* (prefix: string) {
  * role. Configured by `AUTH_DATABASE_URL` and the optional
  * `AUTH_DATABASE_POOL_SIZE`.
  */
-export class ApiPool extends Context.Service<ApiPool, PgClient.PgClient & SqlClient>()(
+export class ApiPool extends Context.Service<ApiPool, PoolClient>()(
 	'@danielfgray/stompbox/visitor/ApiPool',
 ) {
 	static readonly layer = Layer.effect(this, pool('AUTH_DATABASE')).pipe(
@@ -35,10 +43,9 @@ export class ApiPool extends Context.Service<ApiPool, PgClient.PgClient & SqlCli
  * Configured by `DATABASE_URL` and the optional `DATABASE_POOL_SIZE`. An app
  * that signs in through SQL functions does not need it at runtime.
  */
-export class OwnerPool extends Context.Service<
-	OwnerPool,
-	PgClient.PgClient & SqlClient
->()('@danielfgray/stompbox/visitor/OwnerPool') {
+export class OwnerPool extends Context.Service<OwnerPool, PoolClient>()(
+	'@danielfgray/stompbox/visitor/OwnerPool',
+) {
 	static readonly layer = Layer.effect(this, pool('DATABASE')).pipe(
 		Layer.provide(Reactivity.layer),
 	)
