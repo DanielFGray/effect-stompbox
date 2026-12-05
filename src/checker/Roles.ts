@@ -65,11 +65,10 @@ export const roleContract = Effect.gen(function* () {
 })
 
 /**
- * C1: every login that is a member of the visitor role acts only by
- * switching to it. It can switch (`SET`) without inheriting, cannot reach the
- * owner role, owns nothing, and holds no app privilege except through the
- * visitor role. `session_user` is one of those logins when the API pool
- * connects with it.
+ * C1: every login that can act as the visitor role acts only by switching to
+ * it. It can switch (`SET`) without inheriting, cannot reach the owner role,
+ * owns nothing, and holds no app privilege except through the visitor role.
+ * `session_user` is one of those logins when the API pool connects with it.
  */
 export const c1 = Effect.fn('c1')(function* (roles: RoleContract) {
 	const sql = yield* SqlClient
@@ -96,10 +95,12 @@ export const sessionLogin = Effect.fn('sessionLogin')(function* (roles: RoleCont
 
 /**
  * Every violation of the API login contract. With `allLogins`, the candidates
- * are every login that can reach the visitor role, because a host may issue
- * many short-lived ones; otherwise the only candidate is `session_user`.
- * Both cases share one query, so a role the catalog checks accepts is a role
- * the API pool accepts.
+ * are every login with an explicit membership path that can act as the
+ * visitor role (`SET` or `INHERIT`), because a host may issue many
+ * short-lived ones; otherwise the only candidate is `session_user`. An
+ * `ADMIN`-only membership cannot act as the visitor, so it is not an API
+ * login. Both cases share one query, so a role the catalog checks accepts is
+ * a role the API pool accepts.
  */
 const loginViolations = (sql: SqlClient, roles: RoleContract, allLogins: boolean) => sql`
   with recursive r as (
@@ -114,7 +115,8 @@ const loginViolations = (sql: SqlClient, roles: RoleContract, allLogins: boolean
     select p.oid, p.rolname as name
     from pg_roles p, r
     where (${allLogins} and p.rolcanlogin and r.visitor is not null
-           and p.oid in (select oid from members))
+           and p.oid in (select oid from members)
+           and (pg_has_role(p.oid, r.visitor, 'SET') or pg_has_role(p.oid, r.visitor, 'USAGE')))
        or (not ${allLogins} and p.rolname = session_user)
   )
   select l.name as object, v.problem

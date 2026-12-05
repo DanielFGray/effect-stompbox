@@ -570,7 +570,7 @@ describe('Visitor startup check', () => {
 			Effect.gen(function* () {
 				const api = yield* Config.String('VISITOR_API_URL')
 				const visitor = yield* Config.String('VISITOR_DATABASE_VISITOR')
-				const login = yield* probeLogin(api, visitor, false)
+				const login = yield* probeLogin(api, visitor)
 				yield* Layer.build(
 					Visitor.layer.pipe(
 						Layer.provide(
@@ -587,7 +587,7 @@ describe('Visitor startup check', () => {
 			Effect.gen(function* () {
 				const api = yield* Config.String('VISITOR_API_URL')
 				const visitor = yield* Config.String('VISITOR_DATABASE_VISITOR')
-				const login = yield* probeLogin(api, visitor, true)
+				const login = yield* probeLogin(api, visitor, { inherit: true })
 				const error = yield* Layer.build(
 					Visitor.layer.pipe(
 						Layer.provide(
@@ -605,6 +605,39 @@ describe('Visitor startup check', () => {
 				}
 			}),
 		),
+	)
+
+	it.effect('ignores a login that is only an ADMIN member of the visitor role', () =>
+		Effect.scoped(
+			Effect.gen(function* () {
+				const api = yield* Config.String('VISITOR_API_URL')
+				const visitor = yield* Config.String('VISITOR_DATABASE_VISITOR')
+				yield* probeLogin(api, visitor, { admin: true, set: false })
+				yield* Layer.build(Visitor.layer.pipe(Layer.provide(pools())))
+			}),
+		),
+	)
+
+	it.effect(
+		'reports a member that is not the pool session and inherits the visitor role',
+		() =>
+			Effect.scoped(
+				Effect.gen(function* () {
+					const api = yield* Config.String('VISITOR_API_URL')
+					const visitor = yield* Config.String('VISITOR_DATABASE_VISITOR')
+					const login = yield* probeLogin(api, visitor, { inherit: true })
+					const error = yield* Layer.build(
+						Visitor.layer.pipe(Layer.provide(pools())),
+					).pipe(Effect.flip)
+					assert.instanceOf(error, StartupCheckFailed)
+					if (error instanceof StartupCheckFailed) {
+						assert.include(
+							error.findings.map((f) => `${f.check} ${f.object}: ${f.problem}`),
+							`C1 ${login.name}: inherits the rights of the visitor role ${visitor} without switching`,
+						)
+					}
+				}),
+			),
 	)
 })
 

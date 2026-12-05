@@ -80,16 +80,23 @@ export interface ProbeLogin {
 	readonly url: string
 }
 
+/** The options on a probe login's membership in the visitor role. */
+export interface ProbeMembership {
+	readonly inherit?: boolean
+	readonly set?: boolean
+	readonly admin?: boolean
+}
+
 /**
- * Creates a login that is a member of `visitor`, with the membership's
- * inherit option set to `inherit`, and drops it when the scope closes. The
- * name holds no suffix the provisioner uses, so only a privilege check can
- * tell what the login is for.
+ * Creates a login that is a member of `visitor` with `membership` (by default
+ * `SET TRUE`, without `INHERIT` or `ADMIN`), and drops it when the scope
+ * closes. The name holds no suffix the provisioner uses, so only a privilege
+ * check can tell what the login is for.
  */
 export const probeLogin = (
 	databaseUrl: string,
 	visitor: string,
-	inherit: boolean,
+	membership: ProbeMembership = {},
 ): Effect.Effect<ProbeLogin, SqlError, Scope.Scope> =>
 	Effect.acquireRelease(
 		Effect.gen(function* () {
@@ -106,7 +113,10 @@ export const probeLogin = (
 						`grant connect on database ${quote(database)} to ${quote(name)}`,
 					)
 					yield* sql.unsafe(
-						`grant ${quote(visitor)} to ${quote(name)} with inherit ${String(inherit)}, set true`,
+						`grant ${quote(visitor)} to ${quote(name)} with ` +
+							`admin ${String(membership.admin ?? false)}, ` +
+							`inherit ${String(membership.inherit ?? false)}, ` +
+							`set ${String(membership.set ?? true)}`,
 					)
 				}),
 			)
