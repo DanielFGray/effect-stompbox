@@ -72,12 +72,20 @@ recover from one failed statement.
 3. **`RequestSession`** (ADR 0004). A service with one method that returns
    the current request's session id as an `Option`. The auth implementation
    provides it; the library only reads it.
-4. **`Visitor.run(effect)`.** Opens a transaction on `ApiPool`, sets the role
-   and `my.session_id`, and runs `effect` with `SqlClient` provided as the API
-   pool's client, so every query in it joins the transaction. The role name is
-   a trusted value and is passed to `set_config` as a bound parameter, like
-   the session id; neither is ever interpolated into SQL text. Three rules
-   bound it:
+4. **`RequestSettings`.** A `Context.Reference` of setting name to string
+   value, empty by default, that an app provides per request next to
+   `RequestSession`. `Visitor.run` binds every entry transaction-local after
+   the role and `my.session_id`, in the same statement. A name must contain a
+   dot (PostgreSQL's rule for a custom setting) and may not be `role` or
+   `my.session_id`, which `run` binds itself; `run` treats a bad name as a
+   defect, because the name is a constant the app chose and every request
+   would fail the same way.
+5. **`Visitor.run(effect)`.** Opens a transaction on `ApiPool`, sets the role,
+   `my.session_id` and the `RequestSettings` entries, and runs `effect` with
+   `SqlClient` provided as the API pool's client, so every query in it joins
+   the transaction. The role name is a trusted value and is passed to
+   `set_config` as a bound parameter, like the session id and the settings;
+   none is ever interpolated into SQL text. Three rules bound it:
    - **A fiber that outlives `Visitor.run` cannot query on its
      connection.** The transaction's connection travels in the fiber's
      context, and a forked fiber copies that context. If such a fiber could
@@ -107,7 +115,7 @@ recover from one failed statement.
    API login. The library runs only SQL the app wrote, so this is safe as
    long as no request can supply SQL text.
 
-5. **Error mapping.** `visitorDb` and `ownerDb` fail with `DatabaseError`,
+6. **Error mapping.** `visitorDb` and `ownerDb` fail with `DatabaseError`,
    whose `PostgresReport` (code, message, detail, hint, constraint) is
    decoded from the driver error once, with a Schema. The apps raise their
    own 5-letter codes (for example `CREDS`, `TAKEN`) from SQL functions; those
@@ -176,6 +184,10 @@ step 3 provides), and drops it after.
     login.
 11. Work registered with `afterCommit` can start a new `Visitor.run`, and it
     sees the committed rows.
+12. A setting provided through `RequestSettings` reads back with
+    `current_setting` inside `Visitor.run`, is gone in a later request on the
+    same connection, and a name that `Visitor.run` binds itself or one
+    without a dot fails the request as a defect.
 
 Then the checker passes on the test database.
 

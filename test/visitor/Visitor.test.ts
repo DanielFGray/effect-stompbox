@@ -10,6 +10,7 @@ import {
 	Fiber,
 	Layer,
 	Option,
+	Ref,
 	Schema,
 } from 'effect'
 import { SqlClient } from 'effect/sql/SqlClient'
@@ -19,10 +20,12 @@ import { DatabaseError, onSqlState, toDatabaseError } from '../../src/db/index.t
 import { Features } from '../../src/delivery/index.ts'
 import {
 	ApiPool,
+	InvalidRequestSetting,
 	NestedVisitorRun,
 	ownerDb,
 	OwnerPool,
 	RequestSession,
+	RequestSettings,
 	StartupCheckFailed,
 	Visitor,
 	visitorDb,
@@ -31,6 +34,19 @@ import {
 
 /** The visitor transaction's client, inside `Visitor.run`. */
 const visitorSql = Effect.map(Effect.service(VisitorTransaction), (t) => t.sql)
+
+/** `current_setting(name, true)` on the request's connection, or null when unset. */
+const currentSetting = (name: string) =>
+	Effect.flatMap(visitorSql, (sql) =>
+		sql`select current_setting(${name}, true) as value`.pipe(
+			Effect.flatMap(
+				Schema.decodeUnknownEffect(
+					Schema.Tuple([Schema.Struct({ value: Schema.NullOr(Schema.String) })]),
+				),
+			),
+			Effect.map(([row]) => row.value),
+		),
+	)
 
 // The test database is declared in cartridge.json (`ops dev db up`). The API
 // pool has one connection, so consecutive requests always reuse the same one.
@@ -148,6 +164,41 @@ const as =
 			Effect.provideService(RequestSession, Option.some(session)),
 		)
 
+/** The `InvalidRequestSetting` a request died with; another defect stays a defect. */
+const refused = (provided: Readonly<Record<string, string>>) =>
+	as('a')(Effect.void).pipe(
+		Effect.provideService(RequestSettings, provided),
+		Effect.catchDefect((defect) =>
+			Schema.is(InvalidRequestSetting)(defect)
+				? Effect.succeed(defect)
+				: Effect.die(defect),
+		),
+	)
+
+/**
+ * Runs `request` as the visitor while this test holds the pool's only
+ * connection, and runs `change` once the request has read its settings and is
+ * waiting for that connection. Returns the request's result.
+ */
+const whileSettingsRead = <A, E, R>(
+	request: Effect.Effect<A, E, R>,
+	change: Effect.Effect<void>,
+) =>
+	Effect.gen(function* () {
+		const held = yield* Deferred.make<void>()
+		const release = yield* Deferred.make<void>()
+		const holder = yield* as('a')(
+			Deferred.succeed(held, undefined).pipe(Effect.andThen(Deferred.await(release))),
+		).pipe(Effect.forkChild({ startImmediately: true }))
+		yield* Deferred.await(held)
+		const waiting = yield* request.pipe(Effect.forkChild({ startImmediately: true }))
+		yield* change
+		yield* Deferred.succeed(release, undefined)
+		const result = yield* Fiber.join(waiting)
+		yield* Fiber.join(holder)
+		return result
+	})
+
 /** Who the API pool's connection is, outside any request. */
 const apiLogin = Effect.flatMap(Effect.service(ApiPool), (api) =>
 	api`select current_user as role, nullif(current_setting('my.session_id', true), '') as session`.pipe(
@@ -202,6 +253,83 @@ layer(live, { excludeTestServices: true })('Visitor.run', (it) => {
 				assert.deepStrictEqual(yield* apiLogin, login)
 			}
 			assert.strictEqual(login.session, null)
+		}),
+	)
+
+	it.effect('binds settings from RequestSettings inside the request', () =>
+		Effect.gen(function* () {
+			const value = yield* as('a')(currentSetting('dfgcodes.headers')).pipe(
+				Effect.provideService(RequestSettings, {
+					'dfgcodes.headers': 'accept: text/html',
+				}),
+			)
+			assert.strictEqual(value, 'accept: text/html')
+		}),
+	)
+
+	it.effect('does not keep a setting after the request commits', () =>
+		Effect.gen(function* () {
+			const provided = as('a')(currentSetting('dfgcodes.ip_address')).pipe(
+				Effect.provideService(RequestSettings, {
+					'dfgcodes.ip_address': '192.0.2.7',
+				}),
+			)
+			assert.strictEqual(yield* provided, '192.0.2.7')
+			// PostgreSQL keeps a reset custom setting as an empty string on the
+			// session that used it; either empty or null means the value is gone.
+			const after = yield* as('a')(currentSetting('dfgcodes.ip_address'))
+			assert.isTrue(after === null || after === '')
+		}),
+	)
+
+	it.effect('binds the settings it validated, not a record changed while it waits', () =>
+		Effect.gen(function* () {
+			const value = yield* Ref.make('original')
+			const settings: Record<string, string> = {
+				get 'dfgcodes.headers'() {
+					return Ref.getUnsafe(value)
+				},
+			}
+			const read = yield* whileSettingsRead(
+				as('a')(currentSetting('dfgcodes.headers')).pipe(
+					Effect.provideService(RequestSettings, settings),
+				),
+				Ref.set(value, 'changed'),
+			)
+			assert.strictEqual(read, 'original')
+		}),
+	)
+
+	it.effect('ignores a setting added while the request waits', () =>
+		Effect.gen(function* () {
+			const settings: Record<string, string> = { 'dfgcodes.headers': 'original' }
+			const read = yield* whileSettingsRead(
+				as('a')(currentSetting('dfgcodes.headers')).pipe(
+					Effect.provideService(RequestSettings, settings),
+				),
+				Effect.sync(() => {
+					settings['dfgcodesheaders'] = 'added'
+				}),
+			)
+			assert.strictEqual(read, 'original')
+		}),
+	)
+
+	it.effect('refuses a setting name it binds itself or one without a dot', () =>
+		Effect.gen(function* () {
+			assert.deepStrictEqual(
+				yield* refused({ role: 'postgres' }),
+				new InvalidRequestSetting({ setting: 'role', problem: 'reserved' }),
+			)
+			// PostgreSQL setting names ignore case.
+			assert.deepStrictEqual(
+				yield* refused({ 'MY.SESSION_ID': 'another' }),
+				new InvalidRequestSetting({ setting: 'MY.SESSION_ID', problem: 'reserved' }),
+			)
+			assert.deepStrictEqual(
+				yield* refused({ dfgcodesheaders: 'value' }),
+				new InvalidRequestSetting({ setting: 'dfgcodesheaders', problem: 'no dot' }),
+			)
 		}),
 	)
 

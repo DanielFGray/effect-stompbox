@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Makes a fresh worktree usable. Foreman runs this before every dispatch, so
+# both steps must be safe to run again: bun install and `ops dev db up` only
+# bring dependencies and the test databases up to date.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+bun install
+# Writes VISITOR_*, DELIVERY_* and AUTH_* URLs to .env; see AGENTS.md.
+ops dev db up
