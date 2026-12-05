@@ -4,11 +4,11 @@
 	"type": "module",
 	"dependencies": {
 		"@danielfgray/stompbox": "workspace:*",
-		"@effect/platform-bun": "4.1.1",
-		"effect": "4.1.1",
+		"@effect/platform-bun": "4.2.0",
+		"effect": "4.2.0",
 		"kysely": "0.29.4"
 	},
 	"devDependencies": {
-		"@effect/vitest": "4.1.1"
+		"@effect/vitest": "4.2.0"
 	}
 }
