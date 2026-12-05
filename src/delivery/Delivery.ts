@@ -192,11 +192,14 @@ const refuseChanged = (
 
 const quoteIdentifier = (name: string) => `"${name.replaceAll('"', '""')}"`
 
+/**
+ * The role names a migration may carry. The API login has none: its name
+ * belongs to the host, so a migration that needs it reads it from a function.
+ */
 const placeholders = (roles: RoleContract): ReadonlyMap<string, string> =>
 	new Map([
 		[':DATABASE_OWNER', quoteIdentifier(roles.owner)],
 		[':DATABASE_VISITOR', quoteIdentifier(roles.visitor)],
-		[':DATABASE_AUTHENTICATOR', quoteIdentifier(roles.api)],
 	])
 
 /** A fixed key, so that runners on one database wait for each other. */

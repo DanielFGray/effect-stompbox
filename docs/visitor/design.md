@@ -59,14 +59,13 @@ recover from one failed statement.
 2. **Startup check.** Building the `ApiPool` layer runs checks C1 and C2 of
    the security checker (`docs/checker/design.md`) and fails if either
    reports an error. A server with a wrong role setup does not start. ADR 0002
-   requires this. It also checks that the API pool really connects as the
-   API login (`session_user`), because C1 and C2 check roles by name and
-   would pass with a URL for the migration login. The visitor role name is
-   derived from the database name, as the checker does, with an optional
-   override for a host whose roles use other names; the check then runs on
-   the role that requests use. The checks run on the API pool, so the visitor library itself needs no
-   owner pool. The API login can
-   read every catalog the checks use (`pg_roles`, `pg_shdepend`,
+   requires this. C1 checks every login that is a member of the visitor role,
+   and the startup check applies the same C1 rules to the pool's own
+   `session_user`, so a URL for a login that is not a member of the visitor
+   role fails too. The visitor role is the one `DATABASE_VISITOR` names; the
+   project derives no role name. The checks run on the API pool, so the
+   visitor library itself needs no owner pool. The API login can read every
+   catalog the checks use (`pg_roles`, `pg_auth_members`, `pg_shdepend`,
    `pg_default_acl`, `pg_policy`, the ACL columns), and gets the same counts
    as a superuser on the setlist corpus database.
 3. **`RequestSession`** (ADR 0004). A service with one method that returns
@@ -161,11 +160,10 @@ step 3 provides), and drops it after.
 4. A query on `OwnerPool` inside `Visitor.run` does not join the visitor
    transaction.
 5. The startup check refuses a database where the API login inherits the
-   visitor role. Run by hand, because planting the fault needs a superuser:
-   granting the visitor role to the API login with `inherit true` made the
-   startup check fail with C1, and it started again after the grant was
-   restored. The automated test plants a fault the API login can cause
-   itself: a `DATABASE_VISITOR` override naming a role it cannot switch to.
+   visitor role: the test creates a login with an arbitrary name, a member of
+   the visitor role with `INHERIT TRUE`, and the startup check fails with C1.
+   A second test creates the same login with `INHERIT FALSE, SET TRUE` and the
+   startup check accepts it, so no provisioner naming pattern is required.
 6. A function that raises `CREDS` maps to the caller's tagged error, and a
    caller that names `23505` gets its tagged error for a unique violation;
    an unmapped code stays `DatabaseError`. A deferred constraint that fails

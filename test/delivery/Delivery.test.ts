@@ -34,6 +34,7 @@ const settings = ConfigProvider.layer(
 			AUTH_DATABASE_POOL_SIZE: '1',
 			DATABASE_URL: yield* Config.String('DELIVERY_OWNER_URL'),
 			DATABASE_POOL_SIZE: '2',
+			DATABASE_VISITOR: yield* Config.String('DELIVERY_DATABASE_VISITOR'),
 		})
 	}),
 )
@@ -191,9 +192,22 @@ layer(live, { excludeTestServices: true })('deliver', (it) => {
 			const asApi = Effect.flatMap(Effect.service(ApiPool), (api) =>
 				Effect.provideService(deliver([users]), SqlClient, api),
 			)
-			assert.match(
+			const roles = yield* ownerSql((sql) =>
+				roleContract.pipe(Effect.provideService(SqlClient, sql)),
+			)
+			const apiLogin = yield* Effect.flatMap(Effect.service(ApiPool), (api) =>
+				api`select session_user as name`.pipe(
+					Effect.flatMap(
+						Schema.decodeUnknownEffect(
+							Schema.Tuple([Schema.Struct({ name: Schema.String })]),
+						),
+					),
+					Effect.map(([row]) => row.name),
+				),
+			)
+			assert.strictEqual(
 				yield* refusal(asApi),
-				/^migrations run as the owner role .*_owner, not as alchemy_.*_api$/,
+				`migrations run as the owner role ${roles.owner}, not as ${apiLogin}`,
 			)
 
 			yield* deliverAsOwner([users, sessions, app])
@@ -279,11 +293,16 @@ layer(live, { excludeTestServices: true })('startup check', (it) => {
 				yield* deliverAsOwner(yield* versions(3, 3, 1))
 				const behind = yield* Effect.flip(startVisitor(yield* versions(3, 3, 2)))
 				assert.instanceOf(behind, StartupCheckFailed)
-				if (behind instanceof StartupCheckFailed)
+				if (behind instanceof StartupCheckFailed) {
 					assert.deepStrictEqual(
 						behind.findings.map((f) => [f.object, f.problem]),
 						[['feature app', 'the database has version 1, the code needs 2']],
 					)
+					assert.include(
+						behind.message,
+						'feature_version feature app: the database has version 1, the code needs 2',
+					)
+				}
 				yield* deliverAsOwner(yield* versions(3, 3, 2))
 				yield* startVisitor(yield* versions(3, 3, 2))
 				yield* startVisitor(yield* versions(3, 3, 1))

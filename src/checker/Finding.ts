@@ -16,7 +16,12 @@ export class Finding extends Schema.Class<Finding, { readonly brand: unique symb
 	object: Schema.String,
 	problem: Schema.String,
 	rule: Schema.String,
-}) {}
+}) {
+	/** The finding as one log line: its check, object and problem. */
+	get message() {
+		return `${this.check} ${this.object}: ${this.problem}`
+	}
+}
 
 /** What a check is, apart from the query that finds its violations. */
 export interface CheckInfo {

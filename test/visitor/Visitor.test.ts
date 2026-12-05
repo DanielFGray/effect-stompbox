@@ -31,6 +31,7 @@ import {
 	visitorDb,
 	VisitorTransaction,
 } from '../../src/visitor/index.ts'
+import { databaseOwner, probeLogin } from '../support/database.ts'
 
 /** The visitor transaction's client, inside `Visitor.run`. */
 const visitorSql = Effect.map(Effect.service(VisitorTransaction), (t) => t.sql)
@@ -55,11 +56,13 @@ const settings = (overrides: Record<string, string>) =>
 		Effect.gen(function* () {
 			const api = yield* Config.String('VISITOR_API_URL')
 			const owner = yield* Config.String('VISITOR_OWNER_URL')
+			const visitor = yield* Config.String('VISITOR_DATABASE_VISITOR')
 			return ConfigProvider.fromUnknown({
 				AUTH_DATABASE_URL: api,
 				AUTH_DATABASE_POOL_SIZE: '1',
 				DATABASE_URL: owner,
 				DATABASE_POOL_SIZE: '2',
+				DATABASE_VISITOR: visitor,
 				...overrides,
 			})
 		}),
@@ -101,14 +104,7 @@ const Login = Schema.Struct({
 const fixture = Effect.gen(function* () {
 	const owner = yield* OwnerPool
 	const name = `t_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`
-	const [{ visitor }] =
-		yield* owner`select current_database() || '_visitor' as visitor`.pipe(
-			Effect.flatMap(
-				Schema.decodeUnknownEffect(
-					Schema.Tuple([Schema.Struct({ visitor: Schema.String })]),
-				),
-			),
-		)
+	const visitor = yield* Config.String('DATABASE_VISITOR')
 	yield* Effect.forEach(
 		[
 			`create schema ${name}`,
@@ -546,8 +542,9 @@ describe('Visitor startup check', () => {
 			if (error instanceof StartupCheckFailed) {
 				assert.include(
 					error.findings.map((f) => f.check),
-					'session_user',
+					'C1',
 				)
+				assert.include(error.message, 'can reach the owner role')
 			}
 		}),
 	)
@@ -555,10 +552,7 @@ describe('Visitor startup check', () => {
 	it.effect('refuses a visitor role the API login cannot switch to', () =>
 		Effect.gen(function* () {
 			const owner = yield* Config.String('VISITOR_OWNER_URL')
-			const ownerRole = owner.replace(
-				/^postgres(?:ql)?:\/\/alchemy_(\w+)_migration:.*$/,
-				'$1_owner',
-			)
+			const ownerRole = yield* databaseOwner(owner)
 			const error = yield* Layer.build(
 				Visitor.layer.pipe(Layer.provide(pools({ DATABASE_VISITOR: ownerRole }))),
 			).pipe(Effect.flip)
@@ -569,6 +563,48 @@ describe('Visitor startup check', () => {
 					'C1',
 				)
 		}),
+	)
+
+	it.effect('accepts an API login whose name follows no provisioner pattern', () =>
+		Effect.scoped(
+			Effect.gen(function* () {
+				const api = yield* Config.String('VISITOR_API_URL')
+				const visitor = yield* Config.String('VISITOR_DATABASE_VISITOR')
+				const login = yield* probeLogin(api, visitor, false)
+				yield* Layer.build(
+					Visitor.layer.pipe(
+						Layer.provide(
+							pools({ AUTH_DATABASE_URL: login.url, DATABASE_VISITOR: visitor }),
+						),
+					),
+				)
+			}),
+		),
+	)
+
+	it.effect('reports an API login that inherits the visitor role as C1', () =>
+		Effect.scoped(
+			Effect.gen(function* () {
+				const api = yield* Config.String('VISITOR_API_URL')
+				const visitor = yield* Config.String('VISITOR_DATABASE_VISITOR')
+				const login = yield* probeLogin(api, visitor, true)
+				const error = yield* Layer.build(
+					Visitor.layer.pipe(
+						Layer.provide(
+							pools({ AUTH_DATABASE_URL: login.url, DATABASE_VISITOR: visitor }),
+						),
+					),
+				).pipe(Effect.flip)
+				assert.instanceOf(error, StartupCheckFailed)
+				if (error instanceof StartupCheckFailed) {
+					assert.include(
+						error.findings.map((f) => `${f.check} ${f.object}: ${f.problem}`),
+						`C1 ${login.name}: inherits the rights of the visitor role ${visitor} without switching`,
+					)
+					assert.include(error.message, `C1 ${login.name}:`)
+				}
+			}),
+		),
 	)
 })
 

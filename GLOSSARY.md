@@ -15,8 +15,10 @@ The role whose grants and policies limit what a request may do.
 _Avoid_: anon, public role, user role
 
 **API login**:
-The login role of the visitor pool. It has no rights of its own until a
-transaction switches it to the visitor role.
+A login role of the visitor pool. It is a member of the visitor role with
+`SET` and without `INHERIT`, owns nothing, and has no rights of its own until
+a transaction switches it to the visitor role. A host may issue one
+long-lived login or many short-lived ones.
 _Avoid_: authenticator (in new text), auth user
 
 **Migration login**:

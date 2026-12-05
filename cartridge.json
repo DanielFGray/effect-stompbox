@@ -57,6 +57,33 @@
 	],
 	"services": [
 		{
+			"environment": [
+				{
+					"name": "VISITOR_DATABASE_VISITOR",
+					"database": "stompbox_visitor",
+					"role": "visitor"
+				},
+				{
+					"name": "DELIVERY_DATABASE_VISITOR",
+					"database": "stompbox_delivery",
+					"role": "visitor"
+				},
+				{
+					"name": "AUTH_DATABASE_VISITOR",
+					"database": "stompbox_auth",
+					"role": "visitor"
+				},
+				{
+					"name": "KNOWLEDGEBASE_DATABASE_VISITOR",
+					"database": "stompbox_knowledgebase_test",
+					"role": "visitor"
+				},
+				{
+					"name": "TESTING_DATABASE_VISITOR",
+					"database": "stompbox_testing_test",
+					"role": "visitor"
+				}
+			],
 			"secrets": [
 				{
 					"_tag": "PostgresCredentials",
