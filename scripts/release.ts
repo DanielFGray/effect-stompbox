@@ -63,7 +63,7 @@ const headVersion = Effect.fnUntraced(function* (root: string) {
 /** Runs the same scripts a committer runs, except the test suite, which needs the shared test databases. */
 const gate = Effect.fnUntraced(function* (root: string) {
 	const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-	yield* Effect.forEach(['typecheck', 'lint', 'build'], (script) =>
+	yield* Effect.forEach(['typecheck', 'lint', 'fmt:check', 'build'], (script) =>
 		spawner
 			.exitCode(
 				ChildProcess.make('bun', ['run', script], {
