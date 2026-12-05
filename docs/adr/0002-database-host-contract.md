@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: proposed
 ---
 
 # The host issues the roles; the project checks their privilege, not their name
@@ -13,8 +13,7 @@ means running the provisioner there and changing the connection strings.
 The project does not dictate what the host calls its roles. A host may issue
 one long-lived API login or many short-lived ones, and each provisioner names
 them its own way. The contract below states each role by the privilege it
-holds, and the project finds it that way. Decided by the user on 2026-12-05,
-after staging issued OpenBao logins that followed none of the old names.
+holds, and the project finds it that way.
 
 ## The role contract
 
