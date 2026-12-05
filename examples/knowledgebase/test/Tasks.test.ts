@@ -16,7 +16,7 @@ const surface = [
 	'column app_public.tasks.status UPDATE',
 	'column app_public.tasks.title INSERT,UPDATE',
 	// The host creates citext in `public`; its functions only compare text.
-	'extension citext 1.6 in public',
+	'extension citext in public',
 	'function auth.current_session_id()',
 	'function auth.current_user_id()',
 	'function stompbox.feature_versions()',

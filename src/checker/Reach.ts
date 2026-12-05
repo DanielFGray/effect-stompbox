@@ -55,7 +55,7 @@ export const visitorReach = Effect.fn('visitorReach')(function* (roles: RoleCont
     where has_function_privilege(${v}, p.oid, 'EXECUTE')
       and ${isAppObject(sql, 'pg_proc', 'p.oid', 's.nspname')}
     union all
-    select format('extension %I %s in %I', x.extname, x.extversion, n.nspname)
+    select format('extension %I in %I', x.extname, n.nspname)
     from pg_extension x join pg_namespace n on n.oid = x.extnamespace
     where x.extname <> 'plpgsql' and has_schema_privilege(${v}, n.oid, 'USAGE')
     order by 1`

@@ -336,6 +336,30 @@ layer(live, { excludeTestServices: true })('role contract', (it) => {
 		}),
 	)
 
+	// Hosts run different extension versions, so a surface file that named the
+	// version would fail C3 on every host but the one it was written on.
+	it.effect(
+		'lists an extension the visitor can reach by name and schema, not version',
+		() =>
+			Effect.gen(function* () {
+				yield* reset
+				const reach = yield* ownerSql((sql) =>
+					Effect.gen(function* () {
+						const roles = yield* roleContract
+						yield* sql`create schema fx_app`
+						yield* sql`grant usage on schema fx_app to ${sql(roles.visitor)}`
+						yield* sql`create extension citext schema fx_app`
+						return yield* visitorReach(roles)
+					}).pipe(Effect.provideService(SqlClient, sql)),
+				)
+				yield* reset
+				assert.deepStrictEqual(
+					reach.filter((line) => line.startsWith('extension ')),
+					['extension citext in fx_app'],
+				)
+			}),
+	)
+
 	it.effect('reports nothing on a database with valid roles and no app schema', () =>
 		Effect.gen(function* () {
 			yield* reset
