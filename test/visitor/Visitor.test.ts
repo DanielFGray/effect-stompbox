@@ -19,10 +19,12 @@ import { DatabaseError, onSqlState, toDatabaseError } from '../../src/db/index.t
 import { Features } from '../../src/delivery/index.ts'
 import {
 	ApiPool,
+	InvalidRequestSetting,
 	NestedVisitorRun,
 	ownerDb,
 	OwnerPool,
 	RequestSession,
+	RequestSettings,
 	StartupCheckFailed,
 	Visitor,
 	visitorDb,
@@ -31,6 +33,33 @@ import {
 
 /** The visitor transaction's client, inside `Visitor.run`. */
 const visitorSql = Effect.map(Effect.service(VisitorTransaction), (t) => t.sql)
+
+/** `current_setting(name, true)` on the request's connection, or null when unset. */
+const currentSetting = (name: string) =>
+	Effect.flatMap(visitorSql, (sql) =>
+		sql`select current_setting(${name}, true) as value`.pipe(
+			Effect.flatMap(
+				Schema.decodeUnknownEffect(
+					Schema.Tuple([Schema.Struct({ value: Schema.NullOr(Schema.String) })]),
+				),
+			),
+			Effect.map(([row]) => row.value),
+		),
+	)
+
+/** The fiber died with `InvalidRequestSetting` for `expected`. */
+const diedInvalidSetting = (
+	exit: Exit.Exit<unknown, unknown>,
+	expected: { readonly setting: string; readonly problem: 'reserved' | 'no dot' },
+) => {
+	if (!(Exit.isFailure(exit) && Cause.hasDies(exit.cause))) return false
+	const error = Cause.squash(exit.cause)
+	return (
+		Schema.is(InvalidRequestSetting)(error) &&
+		error.setting === expected.setting &&
+		error.problem === expected.problem
+	)
+}
 
 // The test database is declared in cartridge.json (`ops dev db up`). The API
 // pool has one connection, so consecutive requests always reuse the same one.
@@ -202,6 +231,61 @@ layer(live, { excludeTestServices: true })('Visitor.run', (it) => {
 				assert.deepStrictEqual(yield* apiLogin, login)
 			}
 			assert.strictEqual(login.session, null)
+		}),
+	)
+
+	it.effect('binds settings from RequestSettings inside the request', () =>
+		Effect.gen(function* () {
+			const value = yield* as('a')(currentSetting('dfgcodes.headers')).pipe(
+				Effect.provideService(RequestSettings, {
+					'dfgcodes.headers': 'accept: text/html',
+				}),
+			)
+			assert.strictEqual(value, 'accept: text/html')
+		}),
+	)
+
+	it.effect('does not keep a setting after the request commits', () =>
+		Effect.gen(function* () {
+			const provided = as('a')(currentSetting('dfgcodes.ip_address')).pipe(
+				Effect.provideService(RequestSettings, {
+					'dfgcodes.ip_address': '192.0.2.7',
+				}),
+			)
+			assert.strictEqual(yield* provided, '192.0.2.7')
+			// PostgreSQL keeps a reset custom setting as an empty string on the
+			// session that used it; either empty or null means the value is gone.
+			const after = yield* as('a')(currentSetting('dfgcodes.ip_address'))
+			assert.isTrue(after === null || after === '')
+		}),
+	)
+
+	it.effect('refuses a setting name it binds itself or one without a dot', () =>
+		Effect.gen(function* () {
+			const refuses = (provided: Readonly<Record<string, string>>) =>
+				as('a')(Effect.void).pipe(
+					Effect.provideService(RequestSettings, provided),
+					Effect.exit,
+				)
+			assert.isTrue(
+				diedInvalidSetting(yield* refuses({ role: 'postgres' }), {
+					setting: 'role',
+					problem: 'reserved',
+				}),
+			)
+			// PostgreSQL setting names ignore case.
+			assert.isTrue(
+				diedInvalidSetting(yield* refuses({ 'MY.SESSION_ID': 'another' }), {
+					setting: 'MY.SESSION_ID',
+					problem: 'reserved',
+				}),
+			)
+			assert.isTrue(
+				diedInvalidSetting(yield* refuses({ dfgcodesheaders: 'value' }), {
+					setting: 'dfgcodesheaders',
+					problem: 'no dot',
+				}),
+			)
 		}),
 	)
 

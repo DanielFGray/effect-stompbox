@@ -19,6 +19,24 @@ export class RequestSession extends Context.Service<
 >()('@danielfgray/stompbox/visitor/RequestSession') {}
 
 /**
+ * Extra transaction-local settings for one request, by name, bound by
+ * `Visitor.run` after the role and `my.session_id` (for example
+ * `dfgcodes.headers`). An app provides it next to `RequestSession`; the
+ * default is empty, so an app with no extra settings provides nothing.
+ *
+ * A name must contain a dot, as PostgreSQL requires of a custom setting (a
+ * setting name ignores case), and may not be `role` or `my.session_id`, which
+ * `Visitor.run` binds itself. A bad name is a defect in `run`, not an error in
+ * its channel: the name is a constant the app chose, not request input, and
+ * every request would fail the same way, so the defect surfaces the mistake
+ * instead of making each caller handle it.
+ */
+export const RequestSettings = Context.Reference<Readonly<Record<string, string>>>(
+	'@danielfgray/stompbox/visitor/RequestSettings',
+	{ defaultValue: () => ({}) },
+)
+
+/**
  * The request's transaction, as the visitor role. Only `Visitor.run` provides
  * it, so code that queries as the visitor cannot run outside a request: it
  * does not compile. Request code queries through `visitorDb`, or through
@@ -46,6 +64,15 @@ export class NestedVisitorRun extends Schema.TaggedError<
 	{ readonly brand: unique symbol }
 >()('NestedVisitorRun', {}) {}
 
+/** A defect: a `RequestSettings` name `Visitor.run` refuses to bind. */
+export class InvalidRequestSetting extends Schema.TaggedError<
+	InvalidRequestSetting,
+	{ readonly brand: unique symbol }
+>()('InvalidRequestSetting', {
+	setting: Schema.String,
+	problem: Schema.Literals(['reserved', 'no dot']),
+}) {}
+
 /**
  * Runs request code as the visitor role. Building the layer checks the role
  * contract (checks C1 and C2, and that the API pool logs in as the API login)
@@ -57,8 +84,10 @@ export class Visitor extends Context.Service<
 	{
 		/**
 		 * Runs `effect` in one transaction on the API pool, as the visitor role,
-		 * with the request's session bound to `my.session_id`. `effect` reaches
-		 * that transaction through `VisitorTransaction`, which only this provides.
+		 * with the request's session bound to `my.session_id` and the entries in
+		 * `RequestSettings` bound transaction-local, in the same statement.
+		 * `effect` reaches that transaction through `VisitorTransaction`, which
+		 * only this provides.
 		 * A nested `sql.withTransaction` inside it is a savepoint.
 		 *
 		 * Database failures arrive as `DatabaseError`. Map codes anywhere;
@@ -90,11 +119,24 @@ export class Visitor extends Context.Service<
 					if (Option.isSome(yield* Effect.serviceOption(api.transactionService)))
 						return yield* Effect.die(new NestedVisitorRun())
 					const session = yield* RequestSession
+					const settings = yield* RequestSettings
+					for (const name of Object.keys(settings)) {
+						const problem = settingNameProblem(name)
+						if (problem !== undefined)
+							return yield* Effect.die(
+								new InvalidRequestSetting({ setting: name, problem }),
+							)
+					}
 					return yield* api
 						.withTransaction(
 							Effect.gen(function* () {
-								yield* api`select set_config('role', ${roles.visitor}, true),
-							                  set_config('my.session_id', ${Option.getOrElse(session, () => '')}, true)`
+								yield* api`select ${api.csv([
+									api`set_config('role', ${roles.visitor}, true)`,
+									api`set_config('my.session_id', ${Option.getOrElse(session, () => '')}, true)`,
+									...Object.entries(settings).map(
+										([name, value]) => api`set_config(${name}, ${value}, true)`,
+									),
+								])}`
 								return yield* effect.pipe(
 									Effect.provideService(VisitorTransaction, { sql: api }),
 								)
@@ -113,6 +155,17 @@ export class Visitor extends Context.Service<
 		}),
 	)
 }
+
+/** The names `Visitor.run` binds itself. PostgreSQL setting names ignore case. */
+const RESERVED_SETTINGS: ReadonlySet<string> = new Set(['role', 'my.session_id'])
+
+/** Why `Visitor.run` refuses a setting name, or `undefined` when it accepts it. */
+const settingNameProblem = (name: string): 'reserved' | 'no dot' | undefined =>
+	RESERVED_SETTINGS.has(name.toLowerCase())
+		? 'reserved'
+		: name.includes('.')
+			? undefined
+			: 'no dot'
 
 /** Checks the role contract with the API pool and returns the roles requests use. */
 const startupCheck = Effect.gen(function* () {
