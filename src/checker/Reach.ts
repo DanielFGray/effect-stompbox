@@ -11,13 +11,37 @@ import type { RoleContract } from './Roles.ts'
  * privileges; each function it can execute; and each extension in a schema it can use, as
  * one line.
  * Objects in a schema the visitor cannot use are left out, because it cannot
- * name them. Lines name no role, so two databases built from different
- * migrations compare line by line.
+ * name them. Lines name no role and every object with its schema, so two
+ * databases built from different migrations compare line by line, whatever
+ * `search_path` the connection has.
  */
 export const visitorReach = Effect.fn('visitorReach')(function* (roles: RoleContract) {
 	const sql = yield* SqlClient
 	const v = roles.visitor
-	const rows = yield* sql`
+	// `regclass` and `regprocedure` print an object without its schema when the
+	// schema is on `search_path`. The query runs with `search_path = pg_catalog`,
+	// and the caller's path comes back after it, also inside a caller's transaction.
+	const rows = yield* sql.withTransaction(
+		Effect.acquireUseRelease(
+			sql`select current_setting('search_path') as path`.pipe(
+				Effect.flatMap(Schema.decodeUnknownEffect(Schema.Tuple([PathRow]))),
+				Effect.tap(() => sql`select set_config('search_path', 'pg_catalog', true)`),
+			),
+			() => reachQuery(sql, v),
+			([{ path }]) =>
+				sql`select set_config('search_path', ${path}, true)`.pipe(Effect.orDie),
+		),
+	)
+	const decoded = yield* Schema.decodeUnknownEffect(
+		Schema.Array(Schema.Struct({ line: Schema.String })),
+	)(rows)
+	return decoded.map((row) => row.line)
+})
+
+const PathRow = Schema.Struct({ path: Schema.String })
+
+const reachQuery = (sql: SqlClient, v: string) =>
+	sql`
     with app_schema as (
       select n.oid, n.nspname from pg_namespace n
       where ${isAppObject(sql, 'pg_namespace', 'n.oid', 'n.nspname')}
@@ -59,11 +83,6 @@ export const visitorReach = Effect.fn('visitorReach')(function* (roles: RoleCont
     from pg_extension x join pg_namespace n on n.oid = x.extnamespace
     where x.extname <> 'plpgsql' and has_schema_privilege(${v}, n.oid, 'USAGE')
     order by 1`
-	const decoded = yield* Schema.decodeUnknownEffect(
-		Schema.Array(Schema.Struct({ line: Schema.String })),
-	)(rows)
-	return decoded.map((row) => row.line)
-})
 
 /**
  * C3: the visitor reaches nothing the surface file does not list. The file

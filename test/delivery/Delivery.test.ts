@@ -360,6 +360,43 @@ layer(live, { excludeTestServices: true })('role contract', (it) => {
 			}),
 	)
 
+	// An app's pool puts its own schemas on search_path, where Postgres prints
+	// names without their schema; the surface file names every schema.
+	it.effect(
+		"names each object with its schema whatever the caller's search_path, and restores it",
+		() =>
+			Effect.gen(function* () {
+				yield* reset
+				const [reach, after] = yield* ownerSql((sql) =>
+					Effect.gen(function* () {
+						const roles = yield* roleContract
+						yield* sql`create schema fx_app`
+						yield* sql`grant usage on schema fx_app to ${sql(roles.visitor)}`
+						yield* sql`create table fx_app.notes (id int)`
+						yield* sql`grant select on fx_app.notes to ${sql(roles.visitor)}`
+						return yield* sql.withTransaction(
+							Effect.gen(function* () {
+								yield* sql`set local search_path = fx_app, public`
+								const reach = yield* visitorReach(roles)
+								const [{ path }] =
+									yield* sql`select current_setting('search_path') as path`.pipe(
+										Effect.flatMap(
+											Schema.decodeUnknownEffect(
+												Schema.Tuple([Schema.Struct({ path: Schema.String })]),
+											),
+										),
+									)
+								return [reach, path] as const
+							}),
+						)
+					}).pipe(Effect.provideService(SqlClient, sql)),
+				)
+				yield* reset
+				assert.include(reach, 'table fx_app.notes SELECT')
+				assert.strictEqual(after, 'fx_app, public')
+			}),
+	)
+
 	it.effect('reports nothing on a database with valid roles and no app schema', () =>
 		Effect.gen(function* () {
 			yield* reset

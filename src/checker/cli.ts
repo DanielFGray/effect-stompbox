@@ -75,8 +75,9 @@ const writeSurfaceCommand = Command.make(
 )
 
 /**
- * `search_path = pg_catalog` makes Postgres print every app object with its
- * schema, so surface lines read the same in every database.
+ * `search_path = pg_catalog` makes Postgres print every app object in a
+ * finding with its schema. Surface lines need no help: `visitorReach` sets
+ * the path for its own query.
  */
 const database = PgClient.layerConfig({
 	url: Config.Redacted('DATABASE_URL'),
