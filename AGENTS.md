@@ -21,6 +21,18 @@ The test databases are declared in `cartridge.json`. Create them with
 
 Run the tests with `bun run test`.
 
+## Releasing
+
+Apps install stompbox from a GitHub tag (`github:DanielFGray/effect-stompbox#v<version>`), so a
+change reaches them only once it is tagged and pushed.
+
+1. Set `version` in package.json and commit it as `chore(release): <version>`.
+2. Run `bun run release` on main. It runs the gate, builds `dist/` on a detached commit and
+   tags it `v<version>` locally.
+3. Push main and the tag: `git push origin main v<version>`. The user allows this push without
+   asking, once the gate in step 2 has passed. This covers stompbox only: pushes to app
+   repositories and deploys still need the user's approval.
+
 # Learning more about Effect
 
 This repository uses the Effect Typescript library.
