@@ -49,12 +49,12 @@ Check: `bunx tsc --noEmit -p examples/knowledgebase` lists each missing part.
 7. **Dropped: `OwnerPool.sqlClient`.** `migrate.ts` gives `deliver` the owner
    pool with `Effect.provideService(SqlClient, owner)` for that one call, so
    no request code gets the owner as its `SqlClient`.
-8. **Done: `@danielfgray/stompbox/testing`**: `TestApp.layer(app, { features,
-   surface })` resets a database whose name ends in `_test`, delivers the
-   features, runs checks C1 to C8, and runs the app in process.
-   `TestApp.client(api)` gives a typed client with its own cookie jar, so
-   each client is one browser. The client takes the API as an argument,
-   because a service cannot carry the API's type.
+8. **Done: `@danielfgray/stompbox/testing`**: `TestApp.layer(app, { install,
+   surface })` resets a database whose name ends in `_test`, runs the install
+   step (`deliver(features)` here) on the owner pool, runs checks C1 to C8,
+   and runs the app in process. `TestApp.client(api)` gives a typed client
+   with its own cookie jar, so each client is one browser. The client takes
+   the API as an argument, because a service cannot carry the API's type.
 
 ## Open questions this slice raises
 

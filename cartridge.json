@@ -49,6 +49,10 @@
 		{
 			"database": "stompbox_knowledgebase_test",
 			"extensions": ["citext", "pgsodium"]
+		},
+		{
+			"database": "stompbox_testing_test",
+			"extensions": []
 		}
 	],
 	"services": [
@@ -137,6 +141,18 @@
 					"database": "stompbox_knowledgebase_test",
 					"login": "api",
 					"urlEnv": "KNOWLEDGEBASE_AUTH_DATABASE_URL"
+				},
+				{
+					"_tag": "PostgresCredentials",
+					"database": "stompbox_testing_test",
+					"login": "migration",
+					"urlEnv": "TESTING_DATABASE_URL"
+				},
+				{
+					"_tag": "PostgresCredentials",
+					"database": "stompbox_testing_test",
+					"login": "api",
+					"urlEnv": "TESTING_AUTH_DATABASE_URL"
 				}
 			]
 		}

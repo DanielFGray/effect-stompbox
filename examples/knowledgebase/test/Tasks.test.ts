@@ -1,3 +1,4 @@
+import { deliver } from '@danielfgray/stompbox/delivery'
 import { TestApp } from '@danielfgray/stompbox/testing'
 import { OwnerPool } from '@danielfgray/stompbox/visitor'
 import { assert, layer } from '@effect/vitest'
@@ -32,7 +33,9 @@ const settings = ConfigProvider.layer(
 	ConfigProvider.fromEnv().pipe(ConfigProvider.nested('KNOWLEDGEBASE')),
 )
 
-const live = TestApp.layer(app, { features, surface }).pipe(Layer.provide(settings))
+const live = TestApp.layer(app, { install: deliver(features), surface }).pipe(
+	Layer.provide(settings),
+)
 
 const client = TestApp.client(KnowledgebaseApi)
 
