@@ -1,8 +1,8 @@
 import { assert, it } from '@effect/vitest'
-import { ConfigProvider, Effect, Layer, Schema } from 'effect'
+import { Config, ConfigProvider, Effect, Layer, Schema } from 'effect'
 import { SqlClient } from 'effect/sql/SqlClient'
 
-import { TestApp } from '../../src/testing/index.ts'
+import { TestApp, TestDatabaseUnsafe } from '../../src/testing/index.ts'
 import { OwnerPool } from '../../src/visitor/index.ts'
 
 // The test database is declared in cartridge.json (`ops dev db up`).
@@ -42,4 +42,35 @@ it.effect('runs an install step that is not stompbox delivery', () =>
 		)
 		assert.deepStrictEqual(rows, [{ id: 1, name: 'from-install' }])
 	}).pipe(Effect.provide(live)),
+)
+
+/**
+ * The same app with an install step that leaves a table the visitor can read
+ * without row-level security, so the checks reject it.
+ */
+const unsafe = TestApp.layer(Layer.empty, {
+	install: Effect.gen(function* () {
+		const sql = yield* SqlClient
+		const visitor = yield* Config.String('DATABASE_VISITOR')
+		yield* sql`alter default privileges revoke execute on functions from public`
+		yield* sql`create schema unsafe_probe`
+		yield* sql`create table unsafe_probe.items (id integer primary key)`
+		const role = `"${visitor.replaceAll('"', '""')}"`
+		yield* sql.unsafe(`grant usage on schema unsafe_probe to ${role}`)
+		yield* sql.unsafe(`grant select on table unsafe_probe.items to ${role}`)
+	}),
+	surface: ['schema public'],
+}).pipe(Layer.provide(settings))
+
+it.effect('names each finding when the checks reject the database', () =>
+	Effect.gen(function* () {
+		const error = yield* Effect.scoped(Layer.build(unsafe)).pipe(Effect.flip)
+		assert.instanceOf(error, TestDatabaseUnsafe)
+		if (error instanceof TestDatabaseUnsafe) {
+			assert.include(
+				error.message,
+				'C5 table unsafe_probe.items: the visitor holds SELECT and row-level security is disabled',
+			)
+		}
+	}),
 )

@@ -6,5 +6,5 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 bun install
-# Writes VISITOR_*, DELIVERY_* and AUTH_* URLs to .env; see AGENTS.md.
+# Writes the test databases' URLs and visitor role names to .env; see AGENTS.md.
 ops dev db up

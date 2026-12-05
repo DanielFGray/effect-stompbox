@@ -181,7 +181,14 @@ export class NotATestDatabase extends Schema.TaggedError<
 export class TestDatabaseUnsafe extends Schema.TaggedError<
 	TestDatabaseUnsafe,
 	{ readonly brand: unique symbol }
->()('TestDatabaseUnsafe', { findings: Schema.Array(Finding) }) {}
+>()('TestDatabaseUnsafe', { findings: Schema.Array(Finding) }) {
+	/** Every finding on its own line, so a failed test says why in the log. */
+	override get message() {
+		return `the database fails its security checks:\n${this.findings
+			.map((finding) => finding.message)
+			.join('\n')}`
+	}
+}
 
 /** Resets, installs and checks, on the owner pool given as `SqlClient`. */
 const prepare = <InstallE, InstallR>(options: {

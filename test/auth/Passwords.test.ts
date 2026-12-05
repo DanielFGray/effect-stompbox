@@ -35,6 +35,7 @@ const settings = ConfigProvider.layer(
 			AUTH_DATABASE_POOL_SIZE: '1',
 			DATABASE_URL: yield* Config.String('AUTH_OWNER_URL'),
 			DATABASE_POOL_SIZE: '2',
+			DATABASE_VISITOR: yield* Config.String('AUTH_DATABASE_VISITOR'),
 		})
 	}),
 )

@@ -105,11 +105,12 @@ The runner refuses, before it runs anything:
 ### 6. Role names come from the role contract, outside quoted text
 
 SQL cannot take a role name as a bound parameter. A migration writes the
-placeholders `:DATABASE_VISITOR`, `:DATABASE_OWNER` and
-`:DATABASE_AUTHENTICATOR`, as graphile-migrate does. The runner replaces each
-with the quoted identifier from the same `RoleContract` the visitor startup
-check uses: derived from `current_database()`, with the `DATABASE_VISITOR`
-override.
+placeholders `:DATABASE_VISITOR` and `:DATABASE_OWNER`, as graphile-migrate
+does. The runner replaces each with the quoted identifier from the same
+`RoleContract` the visitor startup check uses: the owner of
+`current_database()` and the role `DATABASE_VISITOR` names. There is no
+`:DATABASE_AUTHENTICATOR`: an API login's name belongs to the host, so a
+migration that needs one reads it from a function or a catalog query.
 
 The runner replaces placeholders only outside strings, bodies and comments,
 and refuses a file that has a placeholder inside one. A function body that

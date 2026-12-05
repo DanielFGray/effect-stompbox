@@ -1,4 +1,4 @@
-import { Config, Effect, Option, Schema } from 'effect'
+import { Config, Effect, Schema } from 'effect'
 import { SqlClient } from 'effect/sql/SqlClient'
 import * as SqlSchema from 'effect/sql/SqlSchema'
 
@@ -6,10 +6,9 @@ import { isAppObject } from './Catalog.ts'
 import { findings } from './Finding.ts'
 
 /**
- * The role contract of ADR 0002. The provisioner names every role after the
- * database it made, and that database's owner role also owns its `_test` and
- * `_shadow` copies. So the names follow from the owner of the connected
- * database, not from its name: a name ending in `_test` may be the app's own.
+ * The roles of the connected database (ADR 0002). The owner is the database's
+ * owner, `pg_database.datdba`, and no name is derived from it. The visitor is
+ * named by configuration, because the host decides what it calls its roles.
  */
 export class RoleContract extends Schema.Class<
 	RoleContract,
@@ -17,100 +16,137 @@ export class RoleContract extends Schema.Class<
 >('RoleContract')({
 	owner: Schema.String,
 	visitor: Schema.String,
-	api: Schema.String,
 }) {}
 
 /**
- * The visitor role is named but absent from this database, so the host did
- * not provision the contract. Raised before any check runs: Postgres rejects a
- * privilege question about an unknown role name with an error, not a false.
+ * The visitor role named by `DATABASE_VISITOR` is absent from this database,
+ * so the host did not provision the contract. Raised before any check runs:
+ * Postgres rejects a privilege question about an unknown role name with an
+ * error, not a false.
  */
 export class RoleMissing extends Schema.TaggedError<
 	RoleMissing,
 	{ readonly brand: unique symbol }
 >()('RoleMissing', {
 	role: Schema.String,
-	source: Schema.String,
 	message: Schema.String,
 }) {}
 
 /**
- * The roles of the connected database. The visitor role's name follows from
- * the owner's name unless `DATABASE_VISITOR` names it, for a host whose roles
- * use other names. Fails with `RoleMissing` when the visitor role does not
- * exist. The API login is not checked here: C1 reports its absence.
+ * The roles of the connected database. `DATABASE_VISITOR` is required: the
+ * visitor role's name belongs to the host, so the project never derives one.
+ * The owner comes from the connected database. The API login is not looked up
+ * by name anywhere; C1 and the startup check identify logins by privilege.
  */
 export const roleContract = Effect.gen(function* () {
 	const sql = yield* SqlClient
-	const visitor = yield* Config.option(Config.String('DATABASE_VISITOR'))
+	const visitor = yield* Config.String('DATABASE_VISITOR')
 	const derived = yield* SqlSchema.findOne({
 		Request: Schema.Void,
-		Result: RoleContract,
+		Result: Schema.Struct({ owner: Schema.String }),
 		execute: () => sql`
-      select o.rolname as owner,
-             regexp_replace(o.rolname, '_owner$', '') || '_visitor' as visitor,
-             'alchemy_' || regexp_replace(o.rolname, '_owner$', '') || '_api' as api
+      select o.rolname as owner
       from pg_database d join pg_roles o on o.oid = d.datdba
       where d.datname = current_database()`,
 	})(undefined)
-	const contract = new RoleContract({
-		owner: derived.owner,
-		api: derived.api,
-		visitor: Option.getOrElse(visitor, () => derived.visitor),
-	})
+	const contract = new RoleContract({ owner: derived.owner, visitor })
 	const present = yield* SqlSchema.findOne({
 		Request: Schema.String,
 		Result: Schema.Struct({ present: Schema.Boolean }),
 		execute: (name) => sql`select to_regrole(${name}) is not null as present`,
 	})(contract.visitor)
 	if (!present.present) {
-		const source = Option.isSome(visitor) ? 'DATABASE_VISITOR' : "the owner's name"
 		return yield* new RoleMissing({
 			role: contract.visitor,
-			source,
-			message: `visitor role "${contract.visitor}" (named by ${source}) does not exist in this database`,
+			message: `visitor role "${contract.visitor}" (named by DATABASE_VISITOR) does not exist in this database`,
 		})
 	}
 	return contract
 })
 
 /**
- * C1: the API login can switch to the visitor role but does not inherit its
- * rights, cannot reach the owner role, owns nothing, and holds no privilege
- * on an app object except through the visitor role.
+ * C1: every login that can act as the visitor role acts only by switching to
+ * it. It can switch (`SET`) without inheriting, cannot reach the owner role,
+ * owns nothing, and holds no app privilege except through the visitor role.
+ * `session_user` is one of those logins when the API pool connects with it.
  */
 export const c1 = Effect.fn('c1')(function* (roles: RoleContract) {
 	const sql = yield* SqlClient
-	const { api, visitor, owner } = roles
 	return yield* findings({
 		check: 'C1',
 		level: 'error',
-		rule: 'The API login acts only by switching to the visitor role (ADR 0002).',
-	})(sql`
-    with r as (select to_regrole(${api}) as api, to_regrole(${visitor}) as visitor, to_regrole(${owner}) as owner)
-    select ${api} as object, 'does not exist' as problem from r where api is null
-    union all
-    select ${api}, problem from r join pg_roles p on p.oid = r.api,
-      lateral (values
-        (not p.rolcanlogin, 'cannot log in'),
-        (p.rolsuper, 'is a superuser'),
-        (p.rolbypassrls, 'has BYPASSRLS'),
-        (r.visitor is not null and not pg_has_role(r.api, r.visitor, 'SET'), 'cannot switch to the visitor role ' || ${visitor}),
-        (r.visitor is not null and pg_has_role(r.api, r.visitor, 'USAGE'), 'inherits the rights of the visitor role ' || ${visitor} || ' without switching'),
-        (r.owner is not null and pg_has_role(r.api, r.owner, 'MEMBER'), 'can reach the owner role ' || ${owner})
-      ) as v(broken, problem)
-    where broken
-    union all
-    ${ownedBy(sql, api)}
-    union all
-    select g.object, 'holds ' || g.privilege || ' through ' || g.grantee::regrole::text
-    from r, ${appGrants(sql)} as g
-    where r.api is not null
-      and g.grantee <> 0
-      and g.grantee is distinct from r.visitor
-      and pg_has_role(r.api, g.grantee, 'USAGE')
-    order by 1, 2`)
+		rule: 'An API login acts only by switching to the visitor role (ADR 0002).',
+	})(loginViolations(sql, roles, true))
 })
+
+/**
+ * C1 for the pool's own login: the startup check applies the same rules to
+ * `session_user`. A catalog check cannot find a login that is not a member of
+ * the visitor role at all, so the API pool checks itself here.
+ */
+export const sessionLogin = Effect.fn('sessionLogin')(function* (roles: RoleContract) {
+	const sql = yield* SqlClient
+	return yield* findings({
+		check: 'C1',
+		level: 'error',
+		rule: 'An API login acts only by switching to the visitor role (ADR 0002).',
+	})(loginViolations(sql, roles, false))
+})
+
+/**
+ * Every violation of the API login contract. With `allLogins`, the candidates
+ * are every login with an explicit membership path that can act as the
+ * visitor role (`SET` or `INHERIT`), because a host may issue many
+ * short-lived ones; otherwise the only candidate is `session_user`. An
+ * `ADMIN`-only membership cannot act as the visitor, so it is not an API
+ * login. Both cases share one query, so a role the catalog checks accepts is
+ * a role the API pool accepts.
+ */
+const loginViolations = (sql: SqlClient, roles: RoleContract, allLogins: boolean) => sql`
+  with recursive r as (
+    select to_regrole(${roles.visitor}) as visitor, to_regrole(${roles.owner}) as owner
+  ),
+  members as (
+    select a.member as oid from pg_auth_members a, r where a.roleid = r.visitor
+    union
+    select a.member from pg_auth_members a join members m on a.roleid = m.oid
+  ),
+  l as (
+    select p.oid, p.rolname as name
+    from pg_roles p, r
+    where (${allLogins} and p.rolcanlogin and r.visitor is not null
+           and p.oid in (select oid from members)
+           and (pg_has_role(p.oid, r.visitor, 'SET') or pg_has_role(p.oid, r.visitor, 'USAGE')))
+       or (not ${allLogins} and p.rolname = session_user)
+  )
+  select l.name as object, v.problem
+  from l join pg_roles p on p.oid = l.oid, r,
+    lateral (values
+      (not p.rolcanlogin, 'cannot log in'),
+      (p.rolsuper, 'is a superuser'),
+      (p.rolbypassrls, 'has BYPASSRLS'),
+      (r.visitor is not null and not pg_has_role(l.oid, r.visitor, 'SET'),
+       'cannot switch to the visitor role ' || ${roles.visitor}),
+      (r.visitor is not null and pg_has_role(l.oid, r.visitor, 'USAGE'),
+       'inherits the rights of the visitor role ' || ${roles.visitor} || ' without switching'),
+      (r.owner is not null and pg_has_role(l.oid, r.owner, 'MEMBER'),
+       'can reach the owner role ' || ${roles.owner})
+    ) as v(broken, problem)
+  where v.broken
+  union
+  select pg_describe_object(d.classid, d.objid, d.objsubid), 'is owned by ' || l.name
+  from l join pg_shdepend d
+    on d.refclassid = 'pg_authid'::regclass
+   and d.refobjid = l.oid
+   and d.deptype = 'o'
+   and d.dbid in (0, (select oid from pg_database where datname = current_database()))
+  union
+  select g.object, 'holds ' || g.privilege || ' through ' || g.grantee::regrole::text
+  from l, r, ${appGrants(sql)} as g
+  where g.grantee <> 0
+    and g.grantee is distinct from r.visitor
+    and pg_has_role(l.oid, g.grantee, 'USAGE')
+  order by 1, 2`
 
 /**
  * C2: the visitor role cannot log in, has no power beyond its grants, owns

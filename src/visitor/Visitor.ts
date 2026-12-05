@@ -2,7 +2,7 @@ import { Context, Effect, Layer, Option, Schema } from 'effect'
 import { SqlClient } from 'effect/sql/SqlClient'
 import type { SqlError } from 'effect/sql/SqlError'
 
-import { c1, c2, Finding, roleContract } from '../checker/index.ts'
+import { c1, c2, Finding, roleContract, sessionLogin } from '../checker/index.ts'
 import type { DatabaseError } from '../db/DatabaseError.ts'
 import { toDatabaseError } from '../db/ToDatabaseError.ts'
 import { Features, versionsBehind } from '../delivery/index.ts'
@@ -60,7 +60,14 @@ export class VisitorTransaction extends Context.Service<
 export class StartupCheckFailed extends Schema.TaggedError<
 	StartupCheckFailed,
 	{ readonly brand: unique symbol }
->()('StartupCheckFailed', { findings: Schema.Array(Finding) }) {}
+>()('StartupCheckFailed', { findings: Schema.Array(Finding) }) {
+	/** Every finding on its own line, so a failed start says why in the log. */
+	override get message() {
+		return `the database fails its startup checks:\n${this.findings
+			.map((finding) => finding.message)
+			.join('\n')}`
+	}
+}
 
 /** A defect: `Visitor.run` was called inside `Visitor.run`. */
 export class NestedVisitorRun extends Schema.TaggedError<
@@ -179,29 +186,28 @@ const invalidSetting = (name: string): Option.Option<InvalidRequestSetting> =>
 
 /** Checks the role contract with the API pool and returns the roles requests use. */
 const startupCheck = Effect.gen(function* () {
-	const sql = yield* SqlClient
 	const roles = yield* roleContract
-	const [login] = yield* sql`select session_user as name`.pipe(
-		Effect.flatMap(
-			Schema.decodeUnknownEffect(Schema.Tuple([Schema.Struct({ name: Schema.String })])),
-		),
-	)
-	const wrongLogin =
-		login.name === roles.api
-			? []
-			: [
-					new Finding({
-						level: 'error',
-						check: 'session_user',
-						object: `login ${login.name}`,
-						problem: `the API pool logs in as ${login.name}, not as ${roles.api}`,
-						rule: 'The API pool connects as the API login.',
-					}),
-				]
-	const [api, visitorFindings] = yield* Effect.all([c1(roles), c2(roles)])
-	const errors = [...wrongLogin, ...api, ...visitorFindings].filter(
+	const [api, visitorFindings, session] = yield* Effect.all([
+		c1(roles),
+		c2(roles),
+		sessionLogin(roles),
+	])
+	// C1 already checks `session_user` when it reaches the visitor role, so the
+	// startup check's own check adds only what the catalog check cannot see.
+	const errors = dedupe([...api, ...visitorFindings, ...session]).filter(
 		(f) => f.level === 'error',
 	)
 	if (errors.length > 0) return yield* new StartupCheckFailed({ findings: errors })
 	return roles
 })
+
+/** Findings with the same check, object and problem are one, whichever pool found them. */
+const dedupe = (findings: ReadonlyArray<Finding>) =>
+	Array.from(
+		new Map(
+			findings.map((finding) => [
+				`${finding.check}\u0000${finding.object}\u0000${finding.problem}`,
+				finding,
+			]),
+		).values(),
+	)
