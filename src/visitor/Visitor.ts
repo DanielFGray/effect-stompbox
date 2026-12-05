@@ -24,6 +24,10 @@ export class RequestSession extends Context.Service<
  * `dfgcodes.headers`). An app provides it next to `RequestSession`; the
  * default is empty, so an app with no extra settings provides nothing.
  *
+ * `Visitor.run` reads the record once, when the request starts, so a later
+ * change to a mutable record reaches neither the name check nor the
+ * transaction.
+ *
  * A name must contain a dot, as PostgreSQL requires of a custom setting (a
  * setting name ignores case), and may not be `role` or `my.session_id`, which
  * `Visitor.run` binds itself. A bad name is a defect in `run`, not an error in
@@ -64,13 +68,16 @@ export class NestedVisitorRun extends Schema.TaggedError<
 	{ readonly brand: unique symbol }
 >()('NestedVisitorRun', {}) {}
 
+/** Why `Visitor.run` refuses a `RequestSettings` name. */
+const SettingProblem = Schema.Literals(['reserved', 'no dot'])
+
 /** A defect: a `RequestSettings` name `Visitor.run` refuses to bind. */
 export class InvalidRequestSetting extends Schema.TaggedError<
 	InvalidRequestSetting,
 	{ readonly brand: unique symbol }
 >()('InvalidRequestSetting', {
 	setting: Schema.String,
-	problem: Schema.Literals(['reserved', 'no dot']),
+	problem: SettingProblem,
 }) {}
 
 /**
@@ -119,30 +126,33 @@ export class Visitor extends Context.Service<
 					if (Option.isSome(yield* Effect.serviceOption(api.transactionService)))
 						return yield* Effect.die(new NestedVisitorRun())
 					const session = yield* RequestSession
-					const settings = yield* RequestSettings
-					for (const name of Object.keys(settings)) {
-						const problem = settingNameProblem(name)
-						if (problem !== undefined)
-							return yield* Effect.die(
-								new InvalidRequestSetting({ setting: name, problem }),
-							)
-					}
-					return yield* api
-						.withTransaction(
-							Effect.gen(function* () {
-								yield* api`select ${api.csv([
-									api`set_config('role', ${roles.visitor}, true)`,
-									api`set_config('my.session_id', ${Option.getOrElse(session, () => '')}, true)`,
-									...Object.entries(settings).map(
-										([name, value]) => api`set_config(${name}, ${value}, true)`,
-									),
-								])}`
-								return yield* effect.pipe(
-									Effect.provideService(VisitorTransaction, { sql: api }),
-								)
-							}),
-						)
-						.pipe(toDatabaseError)
+					// Read the record once: the name check and the statement must see
+					// the same entries, even if the app changes the record while this
+					// request waits for a connection.
+					const settings = Object.entries(yield* RequestSettings)
+					return yield* Option.match(
+						Option.firstSomeOf(settings.map(([name]) => invalidSetting(name))),
+						{
+							onNone: () =>
+								api
+									.withTransaction(
+										Effect.gen(function* () {
+											yield* api`select ${api.csv([
+												api`set_config('role', ${roles.visitor}, true)`,
+												api`set_config('my.session_id', ${Option.getOrElse(session, () => '')}, true)`,
+												...settings.map(
+													([name, value]) => api`set_config(${name}, ${value}, true)`,
+												),
+											])}`
+											return yield* effect.pipe(
+												Effect.provideService(VisitorTransaction, { sql: api }),
+											)
+										}),
+									)
+									.pipe(toDatabaseError),
+							onSome: (error) => Effect.die(error),
+						},
+					)
 				})
 			const features = yield* Features
 			const behind = yield* run(
@@ -159,13 +169,13 @@ export class Visitor extends Context.Service<
 /** The names `Visitor.run` binds itself. PostgreSQL setting names ignore case. */
 const RESERVED_SETTINGS: ReadonlySet<string> = new Set(['role', 'my.session_id'])
 
-/** Why `Visitor.run` refuses a setting name, or `undefined` when it accepts it. */
-const settingNameProblem = (name: string): 'reserved' | 'no dot' | undefined =>
+/** The defect for a refused `RequestSettings` name, or none when `Visitor.run` accepts it. */
+const invalidSetting = (name: string): Option.Option<InvalidRequestSetting> =>
 	RESERVED_SETTINGS.has(name.toLowerCase())
-		? 'reserved'
+		? Option.some(new InvalidRequestSetting({ setting: name, problem: 'reserved' }))
 		: name.includes('.')
-			? undefined
-			: 'no dot'
+			? Option.none()
+			: Option.some(new InvalidRequestSetting({ setting: name, problem: 'no dot' }))
 
 /** Checks the role contract with the API pool and returns the roles requests use. */
 const startupCheck = Effect.gen(function* () {
