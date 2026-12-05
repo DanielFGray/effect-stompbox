@@ -51,8 +51,9 @@ inherits a table or a row from an earlier run.
 After the install step, C1 to C8 run against the installed database.
 `surface` is the visitor surface the app approves for C3, one line per object
 as `visitorReach` prints it. Any error fails the layer with
-`TestDatabaseUnsafe`; a line the surface lists but the visitor no longer
-reaches is a review finding and does not fail the layer.
+`TestDatabaseUnsafe`, whose message lists each finding; a line the surface
+lists but the visitor no longer reaches is a review finding and does not fail
+the layer.
 
 ## The app and its clients
 
