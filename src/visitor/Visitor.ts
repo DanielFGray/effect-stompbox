@@ -64,10 +64,10 @@ export class Visitor extends Context.Service<
 		 * Database failures arrive as `DatabaseError`. Map codes anywhere;
 		 * recover only outside `run` or inside a nested transaction (savepoint).
 		 *
-		 * A fiber forked inside `effect` that queries after `run` returns gets a
-		 * connection error, never another request's transaction: the Postgres
-		 * driver refuses statements on a released connection lease. The escape
-		 * tests in test/Visitor.test.ts hold the driver to that.
+		 * A fiber forked inside `effect` that queries after `run` returns fails
+		 * with a `DatabaseError`, never another request's transaction: the
+		 * driver marks the transaction ended and refuses statements on it. The
+		 * escape tests in test/visitor/Visitor.test.ts hold the driver to that.
 		 */
 		readonly run: <A, E, R>(
 			effect: Effect.Effect<A, E, R>,

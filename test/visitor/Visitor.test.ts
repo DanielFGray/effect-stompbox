@@ -12,6 +12,7 @@ import {
 	Option,
 	Schema,
 } from 'effect'
+import { SqlClient } from 'effect/sql/SqlClient'
 import type { Generated } from 'kysely'
 
 import { DatabaseError, onSqlState, toDatabaseError } from '../../src/db/index.ts'
@@ -161,12 +162,20 @@ const diedNested = (exit: Exit.Exit<unknown, unknown>) =>
 	Cause.hasDies(exit.cause) &&
 	Schema.is(NestedVisitorRun)(Cause.squash(exit.cause))
 
-/** The fiber failed because its connection lease was gone. */
-const lostConnection = (exit: Exit.Exit<unknown, unknown>) =>
+/**
+ * The fiber failed because its request's transaction ended. The driver marks
+ * the transaction ended when `run` returns, and rejects any statement a fiber
+ * forked inside it runs after that (`activeTransactionConnection`).
+ */
+const endedTransaction = (exit: Exit.Exit<unknown, unknown>) =>
 	Exit.isFailure(exit) &&
 	Schema.is(
 		Schema.Struct({
-			cause: Schema.Struct({ reason: Schema.TaggedStruct('ConnectionError', {}) }),
+			cause: Schema.Struct({
+				reason: Schema.Struct({
+					message: Schema.Literal('SqlClient: the transaction has already ended'),
+				}),
+			}),
 		}),
 	)(Cause.squash(exit.cause))
 
@@ -377,7 +386,7 @@ layer(live, { excludeTestServices: true })('Visitor.run', (it) => {
 			const forked = yield* escape(Effect.void)
 			assert.isTrue(Option.isSome(forked))
 			if (Option.isSome(forked)) {
-				assert.isTrue(lostConnection(yield* Fiber.await(forked.value)))
+				assert.isTrue(endedTransaction(yield* Fiber.await(forked.value)))
 			}
 		}),
 	)
@@ -540,5 +549,22 @@ layer(live, { excludeTestServices: true })('visitorDb and ownerDb', (it) => {
 			k.selectFrom('notes').select('id'),
 		)
 		assert.isDefined(wrong)
+	})
+})
+
+describe('ApiPool and OwnerPool', () => {
+	it('put either pool where the app provides a SqlClient', () => {
+		// `Effect.provideService(SqlClient, pool)` is how an app hands a pool to
+		// code that asks for the ambient `SqlClient`. This compiles only while
+		// each pool carries `SqlClient`'s TypeId, which `PgClient` alone lost in
+		// @effect/sql-pg 4.1.3.
+		const asApi = Effect.flatMap(ApiPool, (pool) =>
+			Effect.void.pipe(Effect.provideService(SqlClient, pool)),
+		)
+		const asOwner = Effect.flatMap(OwnerPool, (pool) =>
+			Effect.void.pipe(Effect.provideService(SqlClient, pool)),
+		)
+		assert.isDefined(asApi)
+		assert.isDefined(asOwner)
 	})
 })
