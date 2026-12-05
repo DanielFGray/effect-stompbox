@@ -29,7 +29,6 @@ import {
 	roleContract,
 	visitorReach,
 } from '../checker/index.ts'
-import { deliver, type Feature } from '../delivery/index.ts'
 import { OwnerPool } from '../visitor/index.ts'
 
 /**
@@ -49,29 +48,48 @@ export class TestApp extends Context.Service<
 	}
 >()('@danielfgray/stompbox/testing/TestApp') {
 	/**
-	 * Resets the test database, delivers `features`, runs the checker, then
-	 * builds `app` (an `HttpApiBuilder.layer` with its handlers and database
-	 * layers) behind an in-process router.
+	 * Resets the test database, runs `install`, runs the checker, then builds
+	 * `app` (an `HttpApiBuilder.layer` with its handlers and database layers)
+	 * behind an in-process router.
 	 *
 	 * - Reset refuses a database whose name does not end in `_test`
 	 *   (`NotATestDatabase`), then drops every schema the owner role owns
 	 *   except `public`. Extensions the host created stay.
+	 * - `install` runs on the owner pool after the reset and before the
+	 *   checks, so it starts from an empty database and the checks see the
+	 *   schema it made. An app on stompbox delivery passes `deliver(features)`.
+	 *   An app on graphile-migrate runs its committed migrations instead:
+	 *
+	 *   ```ts
+	 *   TestApp.layer(app, {
+	 *     install: Effect.gen(function* () {
+	 *       const sql = yield* SqlClient
+	 *       for (const statement of committedMigrationStatements) {
+	 *         yield* sql.unsafe(statement)
+	 *       }
+	 *     }),
+	 *     surface,
+	 *   })
+	 *   ```
 	 * - The checks are C1 to C8, with `surface` as the visitor surface the
 	 *   app approves for C3 (one line per object, as `visitorReach` prints
 	 *   it). Any error fails the layer with `TestDatabaseUnsafe`.
 	 *
+	 * `install`'s error and requirement types join the layer's, so a failure
+	 * or a missing service is visible to the caller of `TestApp.layer`.
+	 *
 	 * The layer also provides the owner pool, for tests that read what a
 	 * request left in the database.
 	 */
-	static layer<A, E, R>(
+	static layer<A, E, R, InstallE, InstallR>(
 		app: Layer.Layer<A, E, R>,
 		options: {
-			readonly features: ReadonlyArray<Feature>
+			readonly install: Effect.Effect<void, InstallE, SqlClient | InstallR>
 			readonly surface: ReadonlyArray<string>
 		},
 	) {
-		// `Layer.provide` builds its argument first: the database is reset and
-		// checked before the app's startup check reads it.
+		// `Layer.provide` builds its argument first: the database is reset,
+		// installed and checked before the app's startup check reads it.
 		const prepared = Layer.effectDiscard(
 			Effect.flatMap(Effect.service(OwnerPool), (owner) =>
 				prepare(options).pipe(Effect.provideService(SqlClient, owner)),
@@ -165,44 +183,45 @@ export class TestDatabaseUnsafe extends Schema.TaggedError<
 	{ readonly brand: unique symbol }
 >()('TestDatabaseUnsafe', { findings: Schema.Array(Finding) }) {}
 
-/** Resets, delivers and checks, on the owner pool given as `SqlClient`. */
-const prepare = Effect.fnUntraced(function* (options: {
-	readonly features: ReadonlyArray<Feature>
+/** Resets, installs and checks, on the owner pool given as `SqlClient`. */
+const prepare = <InstallE, InstallR>(options: {
+	readonly install: Effect.Effect<void, InstallE, SqlClient | InstallR>
 	readonly surface: ReadonlyArray<string>
-}) {
-	const sql = yield* SqlClient
-	const [{ database }] = yield* sql`select current_database() as database`.pipe(
-		Effect.flatMap(Schema.decodeUnknownEffect(Schema.Tuple([DatabaseRow]))),
-		Effect.orDie,
-	)
-	if (!database.endsWith('_test')) return yield* new NotATestDatabase({ database })
+}) =>
+	Effect.gen(function* () {
+		const sql = yield* SqlClient
+		const [{ database }] = yield* sql`select current_database() as database`.pipe(
+			Effect.flatMap(Schema.decodeUnknownEffect(Schema.Tuple([DatabaseRow]))),
+			Effect.orDie,
+		)
+		if (!database.endsWith('_test')) return yield* new NotATestDatabase({ database })
 
-	const roles = yield* roleContract
-	const drops = yield* sql`
+		const roles = yield* roleContract
+		const drops = yield* sql`
     select format('drop schema %I cascade', n.nspname) as statement
     from pg_namespace n join pg_roles r on r.oid = n.nspowner
     where r.rolname = ${roles.owner} and n.nspname <> 'public'`.pipe(
-		Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(StatementRow))),
-		Effect.orDie,
-	)
-	yield* Effect.forEach(drops, ({ statement }) => sql.unsafe(statement), {
-		discard: true,
-	})
-	yield* deliver(options.features)
+			Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(StatementRow))),
+			Effect.orDie,
+		)
+		yield* Effect.forEach(drops, ({ statement }) => sql.unsafe(statement), {
+			discard: true,
+		})
+		yield* options.install
 
-	const reach = yield* visitorReach(roles)
-	const findings = [
-		...(yield* c1(roles)),
-		...(yield* c2(roles)),
-		...c3(reach, options.surface),
-		...(yield* c4(roles)),
-		...(yield* c5(roles)),
-		...(yield* c6(roles)),
-		...(yield* c7(roles)),
-		...(yield* c8(roles)),
-	].filter((f) => f.level === 'error')
-	if (findings.length > 0) return yield* new TestDatabaseUnsafe({ findings })
-})
+		const reach = yield* visitorReach(roles)
+		const findings = [
+			...(yield* c1(roles)),
+			...(yield* c2(roles)),
+			...c3(reach, options.surface),
+			...(yield* c4(roles)),
+			...(yield* c5(roles)),
+			...(yield* c6(roles)),
+			...(yield* c7(roles)),
+			...(yield* c8(roles)),
+		].filter((f) => f.level === 'error')
+		if (findings.length > 0) return yield* new TestDatabaseUnsafe({ findings })
+	})
 
 const DatabaseRow = Schema.Struct({ database: Schema.String })
 const StatementRow = Schema.Struct({ statement: Schema.String })
