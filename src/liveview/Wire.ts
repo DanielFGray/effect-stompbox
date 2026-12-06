@@ -10,8 +10,7 @@
  *
  * Ops mirror the subset of `Renderer.Host` methods the kernel calls during a
  * flush. The kernel drains ops at the host's `commit` hook, so one frame
- * carries one batch of Host operations — the batching the spike set out to
- * prove.
+ * carries one batch of Host operations.
  */
 
 import { Schema } from 'effect'

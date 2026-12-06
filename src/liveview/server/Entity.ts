@@ -1,7 +1,7 @@
 /**
  * The durable LiveView entity: one entity per session id, owned by Effect's
  * cluster so it outlives any connection. The wire contract does not change —
- * the gateway (demo server) translates the browser's JSON wire to three
+ * the gateway translates the browser's JSON wire to three
  * RPCs:
  *
  *  - `Join {gen, seq}` → a stream of frames, resuming per the design doc's
@@ -151,8 +151,8 @@ export const liveviewLayer = (options: {
 	readonly layer?: Layer.Layer<never> | undefined
 	/**
 	 * Maps a connection's claimed user to the root's props. The app owns its
-	 * prop shape, so the entity never names `me`: chat passes
-	 * `(user) => ({ me: user })`, the demo passes nothing.
+	 * prop shape, so the entity names none of its fields: an app
+	 * whose root takes `me` passes `(user) => ({ me: user })`.
 	 */
 	readonly identify?: ((user: string) => unknown) | undefined
 }) => {

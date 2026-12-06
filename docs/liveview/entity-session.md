@@ -1,7 +1,7 @@
 # Entity-owned LiveView sessions
 
 Status: design for the durable-session phase. The wire contract stays
-`liveview-wire-protocol.md`; this document only changes who owns the session.
+`wire-protocol.md`; this document only changes who owns the session.
 
 ## Goal and non-goal
 

@@ -168,7 +168,7 @@ export const noteKey = (event: Event): void => {
 
 /** Builds the payload a handler gets: plain data, JSON-safe, read from the
  * event and the elements involved. Files are stripped — the wire cannot carry
- * them, and the demo's forms do not use them (spec §6.2). */
+ * them (docs/liveview/wire-protocol.md §6.2). */
 export const payloadOf = (
 	name: string,
 	event: Event,

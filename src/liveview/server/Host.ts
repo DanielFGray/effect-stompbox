@@ -179,7 +179,7 @@ export const makeLiveHost = (emit: (frame: UnsequencedFrame) => void): LiveHost 
 			node.props[name] = value
 			// The wire is JSON-only: a non-serializable prop stays server-side and
 			// the client receives null. Html vocabulary props are primitives, so
-			// this only guards against a vocabulary the spike did not anticipate.
+			// this only guards against a vocabulary this host does not know.
 			let wire: Json = null
 			try {
 				wire = JSON.parse(JSON.stringify(value ?? null)) as Json

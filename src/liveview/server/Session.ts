@@ -1,7 +1,7 @@
 /**
  * An entity-scoped LiveView session: the host, the mount, the crash-restart
  * budget and the edge-validated event dispatch. The session knows nothing
- * about connections — the entity handler (liveview-entity.ts) decides how
+ * about connections — the entity handler (Entity.ts) decides how
  * frames reach a client; here they only exist as the host's own commit path.
  *
  * Lifetime: the caller's scope. The entity behaviour builds the session in
@@ -252,6 +252,6 @@ const htmlHostStub = Layer.succeed(
 const unforwarded = (command: string): never => {
 	throw new Error(
 		`Html.Host.${command} is not forwarded over the LiveView wire in v0. ` +
-			`Either avoid it in the demo, or implement the forwarding op (spec §2.2).`,
+			`Avoid it in a LiveView component, or implement the forwarding op (docs/liveview/wire-protocol.md §2.2).`,
 	)
 }

@@ -4,7 +4,7 @@
  * The client is untrusted and on the far side of a JSON socket, so a payload is
  * decoded here before it reaches `dispatch`. The shapes mirror what the browser
  * host produces (`html/internal/payload.ts` upstream) and what
- * `src/client/payload.ts` sends, field for field — a narrower schema would strip
+ * `client/Payload.ts` sends, field for field — a narrower schema would strip
  * a field a handler reads, and a wider one would accept input the browser could
  * never produce.
  *
