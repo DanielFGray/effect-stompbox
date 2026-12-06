@@ -5,419 +5,414 @@
  * the target node id. Handlers never exist client-side; the server resolves
  * them (innermost handler wins) and answers with the next op batch.
  */
-import type { Frame, Op, WireMessage } from "../Wire.ts"
-import { fieldState, noteKey, payloadOf, type PointerType } from "./Payload.ts"
+import type { Frame, Op, WireMessage } from '../Wire.ts'
+import { fieldState, noteKey, payloadOf, type PointerType } from './Payload.ts'
 
 /** What the SSR page embeds: the generation the markup was rendered at, and
  * the handler table the markup cannot carry. */
 interface PageBootstrap {
-  readonly session?: string | undefined
-  /** The name this page joins as; the server turns it into the root's props. */
-  readonly user?: string | undefined
-  /** The server's container id: a matched hello discards the buffered `ready`. */
-  readonly root: number
-  readonly gen: number
-  readonly events: ReadonlyArray<
-    readonly [id: number, preventDefault: Readonly<Record<string, boolean>>]
-  >
+	readonly session?: string | undefined
+	/** The name this page joins as; the server turns it into the root's props. */
+	readonly user?: string | undefined
+	/** The server's container id: a matched hello discards the buffered `ready`. */
+	readonly root: number
+	readonly gen: number
+	readonly events: ReadonlyArray<
+		readonly [id: number, preventDefault: Readonly<Record<string, boolean>>]
+	>
 }
 
 declare global {
-  interface Window {
-    __lv?: PageBootstrap
-  }
+	interface Window {
+		__lv?: PageBootstrap
+	}
 }
 
 const JSON_SAFE = (value: unknown): boolean => {
-  try {
-    JSON.stringify(value)
-    return true
-  } catch {
-    return false
-  }
+	try {
+		JSON.stringify(value)
+		return true
+	} catch {
+		return false
+	}
 }
 
 export class LiveClient {
-  private nodes = new Map<number, globalThis.Node>()
-  private readonly preventDefault = new Map<
-    number,
-    Readonly<Record<string, boolean>>
-  >()
-  /** One listener per (node, event name): repeated `events` ops must not
-   * stack duplicates, or a browser sends one message per repeat. */
-  private readonly listening = new Set<string>()
-  /** Local echo (spec 6.4). While an edit is unacknowledged, a server write of a
-   * value the user already typed must not be applied: at any RTT above a few
-   * milliseconds it rewinds the field and loses keystrokes. `?echo=0` turns it
-   * off, so the difference can be measured. */
-  private readonly echo =
-    new URLSearchParams(globalThis.location?.search ?? "").get("echo") !== "0"
-  /** Reconnect state: the last sequence applied, and whether to keep trying.
-   * The server resumes from `seq`, so the client must not resend a hello with
-   * a stale sequence or the replay would duplicate ops. */
-  private socket!: WebSocket
-  private lastSeq = 0
-  private stopped = false
-  private retries = 0
-  private reconnectTimer: ReturnType<typeof setTimeout> | undefined
-  /** Events fired between first paint and an open socket. Dropping them would
-   * make the page look interactive before it is, and lose the first click. */
-  private readonly outbox: Array<string> = []
-  /** Per node and property, the values this client sent and has not seen
-   * acknowledged. Keyed `${id}:${prop}` so `value` and `checked` never mix. */
-  private readonly pending = new Map<string, Array<unknown>>()
-  /** Whether the page's markup has been mapped to ids. */
-  private adopted = false
+	private nodes = new Map<number, globalThis.Node>()
+	private readonly preventDefault = new Map<number, Readonly<Record<string, boolean>>>()
+	/** One listener per (node, event name): repeated `events` ops must not
+	 * stack duplicates, or a browser sends one message per repeat. */
+	private readonly listening = new Set<string>()
+	/** Local echo (spec 6.4). While an edit is unacknowledged, a server write of a
+	 * value the user already typed must not be applied: at any RTT above a few
+	 * milliseconds it rewinds the field and loses keystrokes. `?echo=0` turns it
+	 * off, so the difference can be measured. */
+	private readonly echo =
+		new URLSearchParams(globalThis.location?.search ?? '').get('echo') !== '0'
+	/** Reconnect state: the last sequence applied, and whether to keep trying.
+	 * The server resumes from `seq`, so the client must not resend a hello with
+	 * a stale sequence or the replay would duplicate ops. */
+	private socket!: WebSocket
+	private lastSeq = 0
+	private stopped = false
+	private retries = 0
+	private reconnectTimer: ReturnType<typeof setTimeout> | undefined
+	/** Events fired between first paint and an open socket. Dropping them would
+	 * make the page look interactive before it is, and lose the first click. */
+	private readonly outbox: Array<string> = []
+	/** Per node and property, the values this client sent and has not seen
+	 * acknowledged. Keyed `${id}:${prop}` so `value` and `checked` never mix. */
+	private readonly pending = new Map<string, Array<unknown>>()
+	/** Whether the page's markup has been mapped to ids. */
+	private adopted = false
 
-  constructor(private readonly url: string) {}
+	constructor(private readonly url: string) {}
 
-  start(): void {
-    // A matched hello discards the buffered `ready`, so adopt from the page
-    // before asking: otherwise the first patch would address nodes the client
-    // never mapped.
-    const bootstrap = window.__lv
-    if (bootstrap !== undefined && !this.adopted) {
-      this.adoptPage(bootstrap.root)
-    }
-    this.connect()
-  }
+	start(): void {
+		// A matched hello discards the buffered `ready`, so adopt from the page
+		// before asking: otherwise the first patch would address nodes the client
+		// never mapped.
+		const bootstrap = window.__lv
+		if (bootstrap !== undefined && !this.adopted) {
+			this.adoptPage(bootstrap.root)
+		}
+		this.connect()
+	}
 
-  /** Opens (or reopens) the socket. The session id lives in the URL, so a
-   * reconnect lands on the same entity; `seq` tells it what was already seen. */
-  private connect(): void {
-    const socket = new WebSocket(this.url)
-    this.socket = socket
-    socket.addEventListener("open", () => {
-      this.retries = 0
-      socket.send(
-        JSON.stringify({
-          type: "hello",
-          gen: window.__lv?.gen ?? 0,
-          seq: this.lastSeq,
-          ...(window.__lv?.user === undefined
-            ? {}
-            : { user: window.__lv.user })
-        })
-      )
-      for (const message of this.outbox.splice(0)) socket.send(message)
-    })
-    socket.addEventListener("message", (message) => {
-      const frame = JSON.parse(message.data) as Frame
-      if (frame.type === "ready" && !this.adopted) {
-        this.containerId = frame.root
-        // With SSR the page already holds the nodes; adopt them and tell the
-        // server which generation they came from. Without it, only the
-        // container exists and the ops build the rest.
-        if (window.__lv !== undefined) this.adoptPage(frame.root)
-        else {
-          this.adoptRoot(frame.root)
-          this.adopted = true
-        }
-      }
-      if (frame.type === "ops") this.apply(frame.ops)
-      if (frame.type === "reset") this.resetTree()
-      if (frame.type === "error") {
-        this.stopped = true
-        this.showDead()
-      }
-      if (frame.type === "bye") this.stopped = true
-      if (frame.seq !== undefined && frame.seq > this.lastSeq) {
-        this.lastSeq = frame.seq
-      }
-    })
-    socket.addEventListener("close", () => {
-      if (!this.stopped) this.scheduleReconnect()
-    })
-  }
+	/** Opens (or reopens) the socket. The session id lives in the URL, so a
+	 * reconnect lands on the same entity; `seq` tells it what was already seen. */
+	private connect(): void {
+		const socket = new WebSocket(this.url)
+		this.socket = socket
+		socket.addEventListener('open', () => {
+			this.retries = 0
+			socket.send(
+				JSON.stringify({
+					type: 'hello',
+					gen: window.__lv?.gen ?? 0,
+					seq: this.lastSeq,
+					...(window.__lv?.user === undefined ? {} : { user: window.__lv.user }),
+				}),
+			)
+			for (const message of this.outbox.splice(0)) socket.send(message)
+		})
+		socket.addEventListener('message', (message) => {
+			const frame = JSON.parse(message.data) as Frame
+			if (frame.type === 'ready' && !this.adopted) {
+				this.containerId = frame.root
+				// With SSR the page already holds the nodes; adopt them and tell the
+				// server which generation they came from. Without it, only the
+				// container exists and the ops build the rest.
+				if (window.__lv !== undefined) this.adoptPage(frame.root)
+				else {
+					this.adoptRoot(frame.root)
+					this.adopted = true
+				}
+			}
+			if (frame.type === 'ops') this.apply(frame.ops)
+			if (frame.type === 'reset') this.resetTree()
+			if (frame.type === 'error') {
+				this.stopped = true
+				this.showDead()
+			}
+			if (frame.type === 'bye') this.stopped = true
+			if (frame.seq !== undefined && frame.seq > this.lastSeq) {
+				this.lastSeq = frame.seq
+			}
+		})
+		socket.addEventListener('close', () => {
+			if (!this.stopped) this.scheduleReconnect()
+		})
+	}
 
-  /** Retries with a capped backoff. A replaced session (`bye`) or a fatal
-   * error stops for good; a dropped socket does not. */
-  private scheduleReconnect(): void {
-    if (this.reconnectTimer !== undefined) return
-    const delay = Math.min(250 * 2 ** this.retries, 5_000)
-    this.retries++
-    this.reconnectTimer = setTimeout(() => {
-      this.reconnectTimer = undefined
-      if (!this.stopped) this.connect()
-    }, delay)
-  }
+	/** Retries with a capped backoff. A replaced session (`bye`) or a fatal
+	 * error stops for good; a dropped socket does not. */
+	private scheduleReconnect(): void {
+		if (this.reconnectTimer !== undefined) return
+		const delay = Math.min(250 * 2 ** this.retries, 5_000)
+		this.retries++
+		this.reconnectTimer = setTimeout(() => {
+			this.reconnectTimer = undefined
+			if (!this.stopped) this.connect()
+		}, delay)
+	}
 
-  /** A fresh tree: drop every id except the container, clear the container,
-   * and rebuild from the ops that follow. */
-  private resetTree(): void {
-    const root = document.getElementById("app")
-    if (root !== null) root.replaceChildren()
-    this.nodes.clear()
-    if (root !== null) this.nodes.set(this.containerId, root)
-    this.preventDefault.clear()
-    this.listening.clear()
-    this.pending.clear()
-  }
+	/** A fresh tree: drop every id except the container, clear the container,
+	 * and rebuild from the ops that follow. */
+	private resetTree(): void {
+		const root = document.getElementById('app')
+		if (root !== null) root.replaceChildren()
+		this.nodes.clear()
+		if (root !== null) this.nodes.set(this.containerId, root)
+		this.preventDefault.clear()
+		this.listening.clear()
+		this.pending.clear()
+	}
 
-  /** The session exceeded its restart budget; the socket closes next. */
-  private showDead(): void {
-    const root = document.getElementById("app")
-    if (root === null) return
-    root.replaceChildren()
-    const note = document.createElement("p")
-    note.className = "lv-failed"
-    note.textContent =
-      "The view could not stay up — reload to start a new session."
-    root.appendChild(note)
-  }
+	/** The session exceeded its restart budget; the socket closes next. */
+	private showDead(): void {
+		const root = document.getElementById('app')
+		if (root === null) return
+		root.replaceChildren()
+		const note = document.createElement('p')
+		note.className = 'lv-failed'
+		note.textContent = 'The view could not stay up — reload to start a new session.'
+		root.appendChild(note)
+	}
 
-  private containerId = 0
+	private containerId = 0
 
-  /** Adopts the server's first paint: map ids, rebuild text nodes, attach the
-   * handlers the markup could not carry. */
-  private adoptPage(root: number): void {
-    this.adoptRoot(root)
-    for (const element of document.querySelectorAll<HTMLElement>("[data-lv]")) {
-      const id = Number(element.dataset.lv)
-      if (!Number.isNaN(id)) this.nodes.set(id, element)
-    }
-    const container = document.getElementById("app") ?? document.body
-    const walker = document.createTreeWalker(container, NodeFilter.SHOW_COMMENT)
-    const markers: Array<Comment> = []
-    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-      if (/^lv:\d+$/.test((node as Comment).data)) markers.push(node as Comment)
-    }
-    for (const marker of markers) {
-      const id = Number(marker.data.slice(3))
-      const following = marker.nextSibling
-      // An empty text node leaves no node in HTML, so create it where it
-      // belongs; otherwise a later setText would address nothing.
-      const text = following !== null && following.nodeType === Node.TEXT_NODE
-        ? following
-        : marker.parentNode?.insertBefore(
-          document.createTextNode(""),
-          marker.nextSibling
-        )
-      if (text !== undefined && text !== null) this.nodes.set(id, text)
-      marker.remove()
-    }
-    for (const [id, prevent] of window.__lv?.events ?? []) {
-      this.preventDefault.set(id, prevent)
-      const node = this.nodes.get(id)
-      if (node instanceof Element) this.listen(id, node as HTMLElement, prevent)
-    }
-    this.adopted = true
-  }
+	/** Adopts the server's first paint: map ids, rebuild text nodes, attach the
+	 * handlers the markup could not carry. */
+	private adoptPage(root: number): void {
+		this.adoptRoot(root)
+		for (const element of document.querySelectorAll<HTMLElement>('[data-lv]')) {
+			const id = Number(element.dataset.lv)
+			if (!Number.isNaN(id)) this.nodes.set(id, element)
+		}
+		const container = document.getElementById('app') ?? document.body
+		const walker = document.createTreeWalker(container, NodeFilter.SHOW_COMMENT)
+		const markers: Array<Comment> = []
+		for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+			if (/^lv:\d+$/.test((node as Comment).data)) markers.push(node as Comment)
+		}
+		for (const marker of markers) {
+			const id = Number(marker.data.slice(3))
+			const following = marker.nextSibling
+			// An empty text node leaves no node in HTML, so create it where it
+			// belongs; otherwise a later setText would address nothing.
+			const text =
+				following !== null && following.nodeType === Node.TEXT_NODE
+					? following
+					: marker.parentNode?.insertBefore(
+							document.createTextNode(''),
+							marker.nextSibling,
+						)
+			if (text !== undefined && text !== null) this.nodes.set(id, text)
+			marker.remove()
+		}
+		for (const [id, prevent] of window.__lv?.events ?? []) {
+			this.preventDefault.set(id, prevent)
+			const node = this.nodes.get(id)
+			if (node instanceof Element) this.listen(id, node as HTMLElement, prevent)
+		}
+		this.adopted = true
+	}
 
-  /** Registers the client's own root element under the server's container id. */
-  private adoptRoot(id: number): void {
-    this.containerId = id
-    const root = document.getElementById("app")
-    if (root !== null) this.nodes.set(id, root)
-  }
+	/** Registers the client's own root element under the server's container id. */
+	private adoptRoot(id: number): void {
+		this.containerId = id
+		const root = document.getElementById('app')
+		if (root !== null) this.nodes.set(id, root)
+	}
 
-  private apply(ops: ReadonlyArray<Op>): void {
-    for (const op of ops) this.applyOp(op)
-  }
+	private apply(ops: ReadonlyArray<Op>): void {
+		for (const op of ops) this.applyOp(op)
+	}
 
-  private applyOp(op: Op): void {
-    switch (op.op) {
-      case "create": {
-        const node = document.createElement(op.tag)
-        node.dataset.lv = String(op.id)
-        this.nodes.set(op.id, node)
-        break
-      }
-      case "createText": {
-        this.nodes.set(op.id, document.createTextNode(op.text))
-        break
-      }
-      case "setText": {
-        const node = this.nodes.get(op.id)
-        if (node !== undefined && node.nodeType === Node.TEXT_NODE) {
-          node.textContent = op.text
-        }
-        break
-      }
-      case "setAttr": {
-        const node = this.nodes.get(op.id)
-        if (node instanceof Element) {
-          if (op.value === null) node.removeAttribute(op.name)
-          else node.setAttribute(op.name, op.value)
-        }
-        break
-      }
-      case "setProp": {
-        const node = this.nodes.get(op.id)
-        if (node === undefined || !JSON_SAFE(op.value)) break
-        if (
-          this.echo &&
-          (op.name === "value" || op.name === "checked") &&
-          this.suppressEcho(op.id, op.name, op.value)
-        ) {
-          break
-        }
-        this.writeProp(node, op.name, op.value)
-        break
-      }
-      case "insert": {
-        const parent = this.nodes.get(op.parent)
-        const node = this.nodes.get(op.id)
-        const before = op.before === null ? null : this.nodes.get(op.before)
-        if (parent !== undefined && node !== undefined) {
-          parent.insertBefore(node, before ?? null)
-        }
-        break
-      }
-      case "remove": {
-        const node = this.nodes.get(op.id)
-        if (node !== undefined) {
-          // Same pruning rule as the server: drop the subtree from the id
-          // maps so no late event or patch touches a detached node.
-          const detached: Array<number> = []
-          const collect = (id: number): void => {
-            detached.push(id)
-            const owned = this.nodes.get(id)
-            if (owned !== undefined) {
-              for (const child of owned.childNodes) {
-                const childId = (child as HTMLElement).dataset?.lvId
-                if (childId !== undefined) collect(Number(childId))
-              }
-            }
-          }
-          collect(op.id)
-          for (const id of detached) {
-            this.nodes.delete(id)
-            this.preventDefault.delete(id)
-            this.pending.delete(id + ":value")
-            this.pending.delete(id + ":checked")
-          }
-          node.parentNode?.removeChild(node)
-        }
-        break
-      }
-      case "events": {
-        const node = this.nodes.get(op.id)
-        this.preventDefault.set(op.id, op.preventDefault)
-        if (node instanceof Element) {
-          this.listen(op.id, node as HTMLElement, op.preventDefault)
-        }
-        break
-      }
-    }
-  }
+	private applyOp(op: Op): void {
+		switch (op.op) {
+			case 'create': {
+				const node = document.createElement(op.tag)
+				node.dataset.lv = String(op.id)
+				this.nodes.set(op.id, node)
+				break
+			}
+			case 'createText': {
+				this.nodes.set(op.id, document.createTextNode(op.text))
+				break
+			}
+			case 'setText': {
+				const node = this.nodes.get(op.id)
+				if (node !== undefined && node.nodeType === Node.TEXT_NODE) {
+					node.textContent = op.text
+				}
+				break
+			}
+			case 'setAttr': {
+				const node = this.nodes.get(op.id)
+				if (node instanceof Element) {
+					if (op.value === null) node.removeAttribute(op.name)
+					else node.setAttribute(op.name, op.value)
+				}
+				break
+			}
+			case 'setProp': {
+				const node = this.nodes.get(op.id)
+				if (node === undefined || !JSON_SAFE(op.value)) break
+				if (
+					this.echo &&
+					(op.name === 'value' || op.name === 'checked') &&
+					this.suppressEcho(op.id, op.name, op.value)
+				) {
+					break
+				}
+				this.writeProp(node, op.name, op.value)
+				break
+			}
+			case 'insert': {
+				const parent = this.nodes.get(op.parent)
+				const node = this.nodes.get(op.id)
+				const before = op.before === null ? null : this.nodes.get(op.before)
+				if (parent !== undefined && node !== undefined) {
+					parent.insertBefore(node, before ?? null)
+				}
+				break
+			}
+			case 'remove': {
+				const node = this.nodes.get(op.id)
+				if (node !== undefined) {
+					// Same pruning rule as the server: drop the subtree from the id
+					// maps so no late event or patch touches a detached node.
+					const detached: Array<number> = []
+					const collect = (id: number): void => {
+						detached.push(id)
+						const owned = this.nodes.get(id)
+						if (owned !== undefined) {
+							for (const child of owned.childNodes) {
+								const childId = (child as HTMLElement).dataset?.lvId
+								if (childId !== undefined) collect(Number(childId))
+							}
+						}
+					}
+					collect(op.id)
+					for (const id of detached) {
+						this.nodes.delete(id)
+						this.preventDefault.delete(id)
+						this.pending.delete(id + ':value')
+						this.pending.delete(id + ':checked')
+					}
+					node.parentNode?.removeChild(node)
+				}
+				break
+			}
+			case 'events': {
+				const node = this.nodes.get(op.id)
+				this.preventDefault.set(op.id, op.preventDefault)
+				if (node instanceof Element) {
+					this.listen(op.id, node as HTMLElement, op.preventDefault)
+				}
+				break
+			}
+		}
+	}
 
-  /** Attaches one listener per (node, event name). Called for the events op and
-   * for adoption; the `listening` set makes a repeat a no-op. */
-  private listen(
-    id: number,
-    node: HTMLElement,
-    prevent: Readonly<Record<string, boolean>>
-  ): void {
-    for (const name of Object.keys(prevent)) {
-      const key = `${id}:${name}`
-      if (this.listening.has(key)) continue
-      this.listening.add(key)
-      node.addEventListener(name, (event) => {
-        if (name === "keydown" || name === "keyup") noteKey(event)
-        if (name === "pointerdown") {
-          fieldState.lastPointer =
-            (event as PointerEvent).pointerType as PointerType ?? ""
-        }
-        this.forward(node, name, event)
-      })
-    }
-  }
+	/** Attaches one listener per (node, event name). Called for the events op and
+	 * for adoption; the `listening` set makes a repeat a no-op. */
+	private listen(
+		id: number,
+		node: HTMLElement,
+		prevent: Readonly<Record<string, boolean>>,
+	): void {
+		for (const name of Object.keys(prevent)) {
+			const key = `${id}:${name}`
+			if (this.listening.has(key)) continue
+			this.listening.add(key)
+			node.addEventListener(name, (event) => {
+				if (name === 'keydown' || name === 'keyup') noteKey(event)
+				if (name === 'pointerdown') {
+					fieldState.lastPointer =
+						((event as PointerEvent).pointerType as PointerType) ?? ''
+				}
+				this.forward(node, name, event)
+			})
+		}
+	}
 
-  private forward(node: HTMLElement, name: string, event: Event): void {
-    const id = Number(node.dataset.lv)
-    if (Number.isNaN(id)) return
-    if (this.preventDefault.get(id)?.[name] === true) event.preventDefault()
-    // The browser host gives an event to the innermost handler only. Per-node
-    // listeners would fire one message per handler-bearing ancestor, so the
-    // first (innermost) forward stops the bubbling.
-    event.stopPropagation()
-    const target = event.target ?? node
-    const targetId =
-      target instanceof Element ? Number((target as HTMLElement).dataset.lv) : id
-    const targetIdSafe = Number.isNaN(targetId) ? id : targetId
-    const payload = payloadOf(name, event, target, node)
-    // IME: skip intermediate composition input. The final non-composing `input`
-    // carries the committed text, so nothing is lost and no round trip is spent
-    // on states the user never intended (spec 6.4).
-    if (
-      name === "input" &&
-      typeof payload === "object" &&
-      payload !== null &&
-      (payload as { composing?: boolean }).composing === true
-    ) {
-      return
-    }
-    if (this.echo && (name === "input" || name === "change")) {
-      const control = payload as { value?: unknown; checked?: unknown } | null
-      if (typeof control?.value === "string") {
-        this.rememberEdit(targetIdSafe, "value", control.value)
-      }
-      if (typeof control?.checked === "boolean") {
-        this.rememberEdit(targetIdSafe, "checked", control.checked)
-      }
-    }
-    const message: WireMessage = {
-      type: "event",
-      target: targetIdSafe,
-      event: name,
-      payload
-    }
-    if (!JSON_SAFE(message.payload)) return
-    const wire = JSON.stringify(message)
-    if (this.socket.readyState === WebSocket.OPEN) {
-      this.socket.send(wire)
-    } else if (this.outbox.length < 64) {
-      // The page paints before the socket opens; the click still counts.
-      this.outbox.push(wire)
-    }
-  }
+	private forward(node: HTMLElement, name: string, event: Event): void {
+		const id = Number(node.dataset.lv)
+		if (Number.isNaN(id)) return
+		if (this.preventDefault.get(id)?.[name] === true) event.preventDefault()
+		// The browser host gives an event to the innermost handler only. Per-node
+		// listeners would fire one message per handler-bearing ancestor, so the
+		// first (innermost) forward stops the bubbling.
+		event.stopPropagation()
+		const target = event.target ?? node
+		const targetId =
+			target instanceof Element ? Number((target as HTMLElement).dataset.lv) : id
+		const targetIdSafe = Number.isNaN(targetId) ? id : targetId
+		const payload = payloadOf(name, event, target, node)
+		// IME: skip intermediate composition input. The final non-composing `input`
+		// carries the committed text, so nothing is lost and no round trip is spent
+		// on states the user never intended (spec 6.4).
+		if (
+			name === 'input' &&
+			typeof payload === 'object' &&
+			payload !== null &&
+			(payload as { composing?: boolean }).composing === true
+		) {
+			return
+		}
+		if (this.echo && (name === 'input' || name === 'change')) {
+			const control = payload as { value?: unknown; checked?: unknown } | null
+			if (typeof control?.value === 'string') {
+				this.rememberEdit(targetIdSafe, 'value', control.value)
+			}
+			if (typeof control?.checked === 'boolean') {
+				this.rememberEdit(targetIdSafe, 'checked', control.checked)
+			}
+		}
+		const message: WireMessage = {
+			type: 'event',
+			target: targetIdSafe,
+			event: name,
+			payload,
+		}
+		if (!JSON_SAFE(message.payload)) return
+		const wire = JSON.stringify(message)
+		if (this.socket.readyState === WebSocket.OPEN) {
+			this.socket.send(wire)
+		} else if (this.outbox.length < 64) {
+			// The page paints before the socket opens; the click still counts.
+			this.outbox.push(wire)
+		}
+	}
 
-  /** Records an edit, so its echo is skipped when the server answers. */
-  private rememberEdit(id: number, prop: string, value: unknown): void {
-    const key = `${id}:${prop}`
-    const sent = this.pending.get(key)
-    if (sent === undefined) this.pending.set(key, [value])
-    else {
-      sent.push(value)
-      // A field whose answer never arrives must not suppress forever.
-      if (sent.length > 32) sent.splice(0, sent.length - 32)
-    }
-  }
+	/** Records an edit, so its echo is skipped when the server answers. */
+	private rememberEdit(id: number, prop: string, value: unknown): void {
+		const key = `${id}:${prop}`
+		const sent = this.pending.get(key)
+		if (sent === undefined) this.pending.set(key, [value])
+		else {
+			sent.push(value)
+			// A field whose answer never arrives must not suppress forever.
+			if (sent.length > 32) sent.splice(0, sent.length - 32)
+		}
+	}
 
-  /** True when the write is the server acknowledging a value we already show.
-   * Dropping the oldest entries up to the match keeps rapid keystrokes ordered:
-   * an answer to an older keystroke is stale, not a correction. */
-  private suppressEcho(id: number, prop: string, value: unknown): boolean {
-    const key = `${id}:${prop}`
-    const typed = this.pending.get(key)
-    if (typed === undefined) return false
-    const at = typed.indexOf(value)
-    if (at === -1) {
-      // Not one of ours: a server-side change or a rejection. Apply it.
-      this.pending.delete(key)
-      return false
-    }
-    typed.splice(0, at + 1)
-    if (typed.length === 0) this.pending.delete(key)
-    return true
-  }
+	/** True when the write is the server acknowledging a value we already show.
+	 * Dropping the oldest entries up to the match keeps rapid keystrokes ordered:
+	 * an answer to an older keystroke is stale, not a correction. */
+	private suppressEcho(id: number, prop: string, value: unknown): boolean {
+		const key = `${id}:${prop}`
+		const typed = this.pending.get(key)
+		if (typed === undefined) return false
+		const at = typed.indexOf(value)
+		if (at === -1) {
+			// Not one of ours: a server-side change or a rejection. Apply it.
+			this.pending.delete(key)
+			return false
+		}
+		typed.splice(0, at + 1)
+		if (typed.length === 0) this.pending.delete(key)
+		return true
+	}
 
-  /** Sets a property, keeping the caret where the user left it when the write
-   * lands in the field they are typing in. */
-  private writeProp(node: globalThis.Node, name: string, value: unknown): void {
-    const field = node as HTMLInputElement
-    const caret =
-      name === "value" &&
-      document.activeElement === node &&
-      typeof field.selectionStart === "number"
-        ? field.selectionStart
-        : null
-    // @ts-expect-error a host decides what a property means (Renderer docs)
-    ;(node as Record<string, unknown>)[name] = value
-    if (caret !== null) {
-      const end = String(field.value ?? "").length
-      field.setSelectionRange(Math.min(caret, end), Math.min(caret, end))
-    }
-  }
+	/** Sets a property, keeping the caret where the user left it when the write
+	 * lands in the field they are typing in. */
+	private writeProp(node: globalThis.Node, name: string, value: unknown): void {
+		const field = node as HTMLInputElement
+		const caret =
+			name === 'value' &&
+			document.activeElement === node &&
+			typeof field.selectionStart === 'number'
+				? field.selectionStart
+				: null
+		// @ts-expect-error a host decides what a property means (Renderer docs)
+		;(node as Record<string, unknown>)[name] = value
+		if (caret !== null) {
+			const end = String(field.value ?? '').length
+			field.setSelectionRange(Math.min(caret, end), Math.min(caret, end))
+		}
+	}
 }
