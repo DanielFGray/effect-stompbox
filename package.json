@@ -55,6 +55,11 @@
 			"types": "./dist/http/client/index.d.ts",
 			"default": "./dist/http/client/index.js"
 		},
+		"./liveview": {
+			"stompbox-source": "./src/liveview/index.ts",
+			"types": "./dist/liveview/index.d.ts",
+			"default": "./dist/liveview/index.js"
+		},
 		"./mail": {
 			"stompbox-source": "./src/mail/index.ts",
 			"types": "./dist/mail/index.d.ts",
