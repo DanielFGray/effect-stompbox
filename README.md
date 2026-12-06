@@ -1,20 +1,23 @@
 # stompbox
 
-The safest way to ship a multi-user Effect app on Postgres: the database
-decides who may read and write each row, and tests prove it.
+A grab-bag of Effect modules and helpers for web apps: the ones I reach for on
+every project, versioned in one package so a fix reaches every app through an
+upgrade.
 
-The patterns come from `~/build/effect-web-template` and seven apps (dfg.codes,
-dfg.rocks, postgres.garden, knowledgebase, setlist, twitter-bookmarks, budget).
-The apps are evidence and possible future consumers. None of them is migrated
-until the design is settled.
+Each subpath stands alone. An app imports the modules it wants, installs only
+their peer dependencies, and owns everything else as plain Effect code.
 
-## What it is
+## What is in it
 
-Versioned packages own the security-critical code and SQL, so a fix reaches
-every app through an upgrade. An app template holds everything else as plain
-Effect code that the app owns. The project specializes only where Postgres
-buys a guarantee that Effect cannot give, and stays generic everywhere else
-(`docs/adr/0005-packages-and-a-template.md`).
+- **Postgres and row-level security**: `/db`, `/visitor`, `/checker`, `/testing`.
+- **Auth**: `/auth`, `/auth/api`, `/auth/http`.
+- **HTTP**: `/http`, `/http/server`, `/http/client`.
+- **Mail and jobs**: `/mail`, `/delivery`, `/worker`.
+- **Server-owned UI**: `/liveview` (Effect UI rendered on the server, patched
+  into the browser over a WebSocket; Bun only; `docs/liveview/`).
+
+The Postgres modules began as a survey of seven apps (`docs/matrix/`); four
+apps depend on stompbox now.
 
 ## Plan
 
@@ -61,10 +64,11 @@ exists. Apps install the tag with `bun install --ignore-scripts`
 
 ## Rules
 
-- Code goes into a package only where at least three apps already do the
-  same thing (`docs/matrix/`). Security rules are the exception: they
-  come from bugs, so a package enforces them even when no app does yet.
-  Features that only the template has still need three apps.
+- A module ships when it is worth reusing. It needs no count of apps first
+  (ADR 0010).
+- Each module is opt-in: its dependencies are optional peers, and an app that
+  does not import it pays nothing for it.
+- No module only renames Effect (ADR 0005).
 - Auth, migrations and the worker require Postgres (ADR 0001).
 - A second adapter for a service ships only when an app uses it or Effect
   provides it (ADR 0003).

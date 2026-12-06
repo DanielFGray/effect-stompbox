@@ -1,6 +1,7 @@
 ---
 status: accepted
 supersedes: the template half of 0005
+superseded_in_part_by: 0010 (the three-app rule)
 ---
 
 # Shared code ships as packages when three apps carry it

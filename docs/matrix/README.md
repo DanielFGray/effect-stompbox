@@ -30,6 +30,9 @@ the apps.
   as the API login and switches to the visitor role for each request
   transaction, so RLS applies.
 
+The rule of three chose the Postgres modules. ADR 0010 dropped it as a gate for
+new modules.
+
 Counts are out of the seven apps. The template (`effect-web-template`) is a
 merge of these apps, so it is not counted; its column shows the current best
 version of each pattern.
