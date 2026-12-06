@@ -79,6 +79,12 @@ export interface Session {
 	readonly close: Effect.Effect<void>
 }
 
+/**
+ * Mounts a LiveView component with no transport: the session `startGateway`
+ * runs per connection, and a headless test harness. Frames reach `setOnFrame`;
+ * events enter through `dispatch`. The mount lives until `close` or the end of
+ * the caller's scope.
+ */
 export const makeSession = (options: {
 	readonly component: LiveComponent
 	readonly props: unknown
