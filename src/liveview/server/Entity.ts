@@ -28,12 +28,11 @@ import * as Runners from 'effect/cluster/Runners'
 import * as RunnerStorage from 'effect/cluster/RunnerStorage'
 import * as Sharding from 'effect/cluster/Sharding'
 import * as ShardingConfig from 'effect/cluster/ShardingConfig'
-import { Rpc, RpcSchema } from 'effect/rpc'
-import type { Component } from 'effect/ui'
+import { Rpc } from 'effect/rpc'
 
-import type { Frame, Op } from '../Wire.ts'
+import type { Frame } from '../Wire.ts'
 import { serializeChildren } from './Serialize.ts'
-import { makeSession, type UnsequencedFrame } from './Session.ts'
+import { type LiveComponent, makeSession, type UnsequencedFrame } from './Session.ts'
 
 // ---------------------------------------------------------------------------
 // Wire frames as a Schema: the RPC transport encodes the same JSON the
@@ -43,28 +42,28 @@ import { makeSession, type UnsequencedFrame } from './Session.ts'
 export const FrameSchema = Schema.Union([
 	Schema.Struct({
 		type: Schema.Literal('ops'),
-		seq: Schema.Number,
+		seq: Schema.Int,
 		ops: Schema.Array(Schema.Unknown),
 	}),
 	Schema.Struct({
 		type: Schema.Literal('ready'),
-		seq: Schema.Number,
-		root: Schema.Number,
-		gen: Schema.Number,
+		seq: Schema.Int,
+		root: Schema.Int,
+		gen: Schema.Int,
 	}),
 	Schema.Struct({
 		type: Schema.Literal('reset'),
-		seq: Schema.Number,
+		seq: Schema.Int,
 		reason: Schema.Literals(['crashed', 'reconnect']),
 	}),
 	Schema.Struct({
 		type: Schema.Literal('error'),
-		seq: Schema.Number,
+		seq: Schema.Int,
 		fatal: Schema.Literal(true),
 	}),
 	Schema.Struct({
 		type: Schema.Literal('bye'),
-		seq: Schema.Number,
+		seq: Schema.Int,
 		reason: Schema.Literals(['replaced']),
 	}),
 ])
@@ -72,8 +71,8 @@ export const FrameSchema = Schema.Union([
 export const LiveView = Entity.make('LiveView', [
 	Rpc.make('Join', {
 		payload: {
-			gen: Schema.Number,
-			seq: Schema.Number,
+			gen: Schema.Int,
+			seq: Schema.Int,
 			/** The connection's claimed identity, if it has one. */
 			user: Schema.optional(Schema.String),
 		},
@@ -82,17 +81,22 @@ export const LiveView = Entity.make('LiveView', [
 	}),
 	Rpc.make('Event', {
 		payload: {
-			target: Schema.Number,
+			target: Schema.Int,
 			event: Schema.String,
 			payload: Schema.Unknown,
 		},
 	}),
-	// Unknown rather than a struct: the runner-side reply encode failed an
-	// in-proc schema transfer with a 4.1.7-internal empty-Objects issue; the
-	// gateway validates the paint result at its edge instead.
 	Rpc.make('Paint', {
 		payload: {},
-		success: Schema.Unknown,
+		success: Schema.Struct({
+			root: Schema.Int,
+			gen: Schema.Int,
+			html: Schema.String,
+			/** `[node id, preventDefault by event]` for the page's `__lv.events`. */
+			events: Schema.Array(
+				Schema.Tuple([Schema.Int, Schema.Record(Schema.String, Schema.Boolean)]),
+			),
+		}),
 	}),
 ])
 
@@ -100,34 +104,36 @@ export const LiveView = Entity.make('LiveView', [
 // The client handle the gateway consumes.
 // ---------------------------------------------------------------------------
 
-export interface LiveViewHandle {
-	/** Streams frames for one connection; ends after a replacement's `bye`. */
-	readonly join: (options: {
-		readonly gen: number
-		readonly seq: number
-		/** The connection's claimed identity; mapped to props by `identify`. */
-		readonly user?: string | undefined
-	}) => Stream.Stream<Frame, never>
-	/** Forwards one browser event; serialized per entity by the mailbox. */
-	readonly event: (message: {
-		readonly target: number
-		readonly event: string
-		readonly payload: unknown
-	}) => Effect.Effect<void>
-	/** Serializes the current tree for the SSR page. The paint result crosses
-	 * as unknown (see the Paint RPC note) and is validated by the gateway. */
-	readonly paint: () => Effect.Effect<{
-		readonly root: number
-		readonly gen: number
-		readonly html: string
-		readonly events: ReadonlyArray<unknown>
-	}>
-}
+/** A frame as the RPC transport carries it; the gateway sends it as JSON. */
+export type LiveFrame = typeof FrameSchema.Type
 
-export class LiveViewClient extends Context.Service<
-	LiveViewClient,
-	{ readonly at: (sessionId: string) => Effect.Effect<LiveViewHandle> }
->()('efxr/LiveViewClient') {}
+/**
+ * Addresses one session's entity: `join` streams frames for one connection
+ * (ending after a replacement's `bye`), `event` forwards one browser event
+ * (serialized per entity by the mailbox), and `paint` serializes the current
+ * tree for the SSR page.
+ */
+export class LiveViewClient extends Context.Service<LiveViewClient>()(
+	'@danielfgray/stompbox/liveview/LiveViewClient',
+	{
+		make: Effect.gen(function* () {
+			const sharding = yield* Sharding.Sharding
+			const factory = yield* sharding.makeClient(LiveView)
+			return {
+				at: (sessionId: string) => {
+					const client = factory(sessionId)
+					return {
+						join: client.Join,
+						event: client.Event,
+						paint: client.Paint({}),
+					}
+				},
+			}
+		}),
+	},
+) {}
+
+export type LiveViewHandle = ReturnType<LiveViewClient['Service']['at']>
 
 // ---------------------------------------------------------------------------
 // The layer.
@@ -137,12 +143,12 @@ export class LiveViewClient extends Context.Service<
 const JOURNAL_SIZE = 512
 
 export const liveviewLayer = (options: {
-	readonly component: Component.Any
+	readonly component: LiveComponent
 	readonly props: unknown
 	/** How long an entity with no requests stays resident. */
 	readonly entityMaxIdleTime?: Duration.Input | undefined
-	/** Services every session mount shares; see makeSession. */
-	readonly layer?: Layer.Layer<any> | undefined
+	/** Mount-level services every session shares; see makeSession. */
+	readonly layer?: Layer.Layer<never> | undefined
 	/**
 	 * Maps a connection's claimed user to the root's props. The app owns its
 	 * prop shape, so the entity never names `me`: chat passes
@@ -166,19 +172,17 @@ export const liveviewLayer = (options: {
 			// The behaviour runs once per entity activation, and the mailbox
 			// serializes dispatches. The session lives in the entity's own scope:
 			// idling the entity out closes the mount.
-			console.error('[inline] activated')
-			const scope = yield* Effect.scope
 			const session = yield* makeSession({
 				component: options.component,
 				props: options.props,
-				...(options.layer === undefined ? {} : { layer: options.layer }),
+				layer: options.layer,
 			})
 			yield* Effect.addFinalizer(() => session.close)
 
 			const journal: Array<{ seq: number; frame: Frame }> = []
 			let lastSeq = 0
 			/** The current connection's frame queue; undefined until a Join. */
-			let live: Queue.Queue<Frame, Cause.Done<void>> | undefined
+			let live: Queue.Queue<LiveFrame, Cause.Done> | undefined
 
 			const number = (frame: UnsequencedFrame): Frame =>
 				({ ...frame, seq: ++lastSeq }) as Frame
@@ -201,7 +205,6 @@ export const liveviewLayer = (options: {
 				Effect.gen(function* () {
 					while (true) {
 						const request = yield* Queue.take(queue)
-						console.error('[behaviour] request:', request.tag)
 						if (request.tag === 'Join') {
 							// One connection per session: the new Join replaces the old.
 							// The old stream receives bye and ends; its gateway closes
@@ -211,7 +214,7 @@ export const liveviewLayer = (options: {
 								Queue.endUnsafe(live)
 								live = undefined
 							}
-							const mailbox = yield* Queue.make<Frame, Cause.Done<void>>()
+							const mailbox = yield* Queue.make<LiveFrame, Cause.Done>()
 							// The transport validated the payload against the Rpc's
 							// Schema; the union's members are narrowed by tag, but the
 							// mapped payload type is not, so this crosses as a cast.
@@ -238,11 +241,8 @@ export const liveviewLayer = (options: {
 									number({ type: 'ops', ops: snapshot }) as Frame,
 								)
 							}
-							// The reply for a stream RPC: the bare queue. The entity's
-							// streamHandler wraps it (Stream.fromQueue) and the server's
-							// streamEffect drains it as chunks.
 							live = mailbox
-							yield* replier.succeed(request, mailbox)
+							yield* replier.succeed(request, Stream.fromQueue(mailbox))
 							// Identity lands after the queue is live, so the props commit
 							// reaches this connection instead of only the journal. The
 							// session holds it across a crash restart.
@@ -284,52 +284,9 @@ export const liveviewLayer = (options: {
 		{ maxIdleTime: idleTime },
 	).pipe(Layer.provide(cluster))
 
-	const clientLayer = Layer.effect(
-		LiveViewClient,
-		Effect.gen(function* () {
-			const sharding = yield* Sharding.Sharding
-			const factory = yield* sharding.makeClient(LiveView)
-			return LiveViewClient.of({
-				at: (sessionId) =>
-					Effect.gen(function* () {
-						const client = factory(sessionId)
-						return {
-							join: (joinOptions) =>
-								(
-									client as unknown as {
-										Join: (o: {
-											gen: number
-											seq: number
-											user?: string | undefined
-										}) => Stream.Stream<Frame, never>
-									}
-								).Join(joinOptions),
-							event: (message) =>
-								(
-									client as unknown as {
-										Event: (o: {
-											target: number
-											event: string
-											payload: unknown
-										}) => Effect.Effect<void>
-									}
-								).Event(message),
-							paint: () =>
-								(
-									client as unknown as {
-										Paint: (o: Record<never, never>) => Effect.Effect<unknown>
-									}
-								).Paint({}) as Effect.Effect<{
-									root: number
-									gen: number
-									html: string
-									events: ReadonlyArray<unknown>
-								}>,
-						}
-					}),
-			})
-		}),
-	).pipe(Layer.provide(cluster))
+	const clientLayer = Layer.effect(LiveViewClient, LiveViewClient.make).pipe(
+		Layer.provide(cluster),
+	)
 
 	return Layer.mergeAll(entityHandlers, clientLayer)
 }

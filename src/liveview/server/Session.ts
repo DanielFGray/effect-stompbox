@@ -20,9 +20,27 @@ import {
 	type LiveNode,
 	type UnsequencedFrame,
 } from './Host.ts'
+import { decodePayload } from './Payload.ts'
 
 export type { UnsequencedFrame }
-import { decodePayload } from './Payload.ts'
+
+/**
+ * A root the LiveView can mount: an html component with no service
+ * requirements left. The app provides the component's services with
+ * `Component.provide`, so a missing one is a type error at the app. Model,
+ * messages, events and props stay the component's own business: the session
+ * only forwards DOM events and props to it.
+ */
+export type LiveComponent = Component.Members<
+	string,
+	any,
+	any,
+	any,
+	any,
+	never,
+	Html.Elements,
+	any
+>
 
 export interface SessionEvent {
 	readonly target: number
@@ -62,17 +80,16 @@ export interface Session {
 }
 
 export const makeSession = (options: {
-	// The session runtime is generic; a component with service requirements
-	// must come pre-provided (Component.provide), as the demo's does. The
-	// cast inside is the erasure boundary.
-	readonly component: Component.Any
+	readonly component: LiveComponent
 	readonly props: unknown
-	/** Services every mount shares, such as one RoomHub across sessions. A
-	 * plain Layer value would be rebuilt per session, so pass a Layer.succeed
-	 * built from a single instance. */
-	readonly layer?: Layer.Layer<any> | undefined
-}): Effect.Effect<Session> =>
+	/** Mount-level services, such as `Renderer.slowPhases`. */
+	readonly layer?: Layer.Layer<never> | undefined
+}) =>
 	Effect.gen(function* () {
+		// Callbacks from the host and the crash check run outside any fiber;
+		// they run their effects with the services of the session's builder.
+		const context = yield* Effect.context()
+		const runFork = Effect.runForkWith(context)
 		// Frames flow to the session's own emit; the entity behaviour wraps it
 		// (sequence numbers, journal, live queue) — the session is wireless.
 		let onFrame: ((frame: UnsequencedFrame) => void) | undefined
@@ -97,7 +114,7 @@ export const makeSession = (options: {
 		const fatal = (): void => {
 			onFatal?.()
 			emit({ type: 'error', fatal: true })
-			void Effect.runPromise(Scope.close(currentScope, Exit.void))
+			runFork(Scope.close(currentScope, Exit.void))
 		}
 
 		let currentScope: Scope.Closeable = yield* Scope.make()
@@ -108,55 +125,48 @@ export const makeSession = (options: {
 		let currentProps: unknown = options.props
 		let propsPending = false
 
-		const mount = (): Effect.Effect<void> =>
-			Effect.gen(function* () {
-				const nextScope = yield* Scope.make()
-				currentScope = nextScope
-				const task = Effect.gen(function* () {
-					root = yield* Ui.Renderer.mount(
-						options.component as unknown as Parameters<typeof Ui.Renderer.mount>[0],
-						// The props boundary: the session runtime is generic over the
-						// component, so the props cross as unknown.
-						currentProps as never,
-						host.container,
-					).pipe(
-						Effect.provide(
-							options.layer === undefined
-								? Layer.mergeAll(Ui.Renderer.layer(host.host), htmlHostStub)
-								: Layer.mergeAll(
-										Ui.Renderer.layer(host.host),
-										htmlHostStub,
-										options.layer,
-									),
+		const mount = Effect.gen(function* () {
+			const nextScope = yield* Scope.make()
+			currentScope = nextScope
+			const task = Effect.gen(function* () {
+				root = yield* Ui.Renderer.mount(
+					options.component,
+					// The props boundary: props reach the session as unknown (from
+					// the app and from `identify`), and the component owns their shape.
+					currentProps as never,
+					host.container,
+				).pipe(
+					Effect.provide(
+						Layer.mergeAll(
+							Ui.Renderer.layer(host.host),
+							htmlHostStub,
+							options.layer ?? Layer.empty,
 						),
-					)
-					if (propsPending) {
-						propsPending = false
-						root.setProps(currentProps)
-					}
-					// Hold the mount's Scope open until the session closes.
-					yield* Effect.never
-				}).pipe(
-					// A detached fiber's defect would vanish; log it. An interrupt is
-					// the normal end of a mount (session close or restart).
-					Effect.onExit((exit) =>
-						Exit.isSuccess(exit) || Cause.hasInterruptsOnly(exit.cause)
-							? Effect.void
-							: Effect.logError('mount fiber exited:', exit.cause),
 					),
-					Effect.scoped,
-					// Erasure boundary, as on makeSession: the leftover mount
-					// requirements are provided inside, and the generic V cannot
-					// prove it.
-					(effect) => effect as Effect.Effect<void>,
 				)
-				yield* Effect.forkIn(task, nextScope)
-			})
+				if (propsPending) {
+					propsPending = false
+					root.setProps(currentProps)
+				}
+				// Hold the mount's Scope open until the session closes.
+				return yield* Effect.never
+			}).pipe(
+				// A detached fiber's defect would vanish; log it. An interrupt is
+				// the normal end of a mount (session close or restart).
+				Effect.onExit((exit) =>
+					Exit.isSuccess(exit) || Cause.hasInterruptsOnly(exit.cause)
+						? Effect.void
+						: Effect.logError('mount fiber exited:', exit.cause),
+				),
+				Effect.scoped,
+			)
+			yield* Effect.forkIn(task, nextScope)
+		})
 
-		yield* mount()
+		yield* mount
 
 		const restart = (): void => {
-			void Effect.runPromise(
+			runFork(
 				Effect.matchEffect(
 					limiter.consume({
 						window: '60 seconds',
@@ -173,12 +183,12 @@ export const makeSession = (options: {
 								root = undefined
 								emit({ type: 'reset', reason: 'crashed' })
 								yield* Scope.close(currentScope, Exit.void)
-								yield* mount()
+								yield* mount
 							}),
 						onFailure: () => Effect.sync(fatal),
 					},
-				),
-			).catch((error: unknown) => console.error('restart failed:', error))
+				).pipe(Effect.tapCause((cause) => Effect.logError('restart failed', cause))),
+			)
 		}
 
 		return {
@@ -189,9 +199,7 @@ export const makeSession = (options: {
 				// nothing (or throws and kills the root). Reject it at the edge.
 				const decoded = decodePayload(message.event, message.payload)
 				if (Result.isFailure(decoded)) {
-					console.warn(
-						`[liveview] rejected ${message.event} payload: ${decoded.failure.message}`,
-					)
+					runFork(Effect.logWarning(`rejected ${message.event} payload`, decoded.failure))
 					return
 				}
 				host.dispatchAt(message.target, message.event, decoded.success)
@@ -218,12 +226,8 @@ export const makeSession = (options: {
 				else root.setProps(props)
 			},
 			close: Effect.suspend(() => Scope.close(currentScope, Exit.void)),
-		}
-		// Erasure boundary: the mount's Renderer|HostOf<V> requirements are
-		// provided above; a component's own service requirements must come
-		// pre-provided (Component.provide), so R is cast away here, not in
-		// consumer code.
-	}) as unknown as Effect.Effect<Session>
+		} satisfies Session
+	})
 
 /** Element-interaction commands the client performs; forwarded later. */
 const htmlHostStub = Layer.succeed(

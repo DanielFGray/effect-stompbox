@@ -62,13 +62,11 @@ const propAttrs = (node: LiveNode): string => {
 	for (const [prop, attr] of reflected) {
 		const value = node.props[prop]
 		if (value === undefined) continue
-		const present = booleanAttrs.has(attr)
-			? value === true || value === ''
-			: typeof value === 'string' || typeof value === 'number'
-		if (!present) continue
-		out += booleanAttrs.has(attr)
-			? ` ${attr}=""`
-			: ` ${attr}="${escapeAttr(String(value))}"`
+		if (booleanAttrs.has(attr)) {
+			if (value === true || value === '') out += ` ${attr}=""`
+		} else if (typeof value === 'string' || typeof value === 'number') {
+			out += ` ${attr}="${escapeAttr(String(value))}"`
+		}
 	}
 	return out
 }

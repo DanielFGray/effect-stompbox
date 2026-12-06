@@ -351,7 +351,7 @@ export const makeLiveHost = (emit: (frame: UnsequencedFrame) => void): LiveHost 
 			return table
 		},
 		dropTree: () => {
-			for (const child of [...container.children]) prune(child)
+			for (const child of container.children) prune(child)
 			container.children = []
 		},
 		dispatchAt,

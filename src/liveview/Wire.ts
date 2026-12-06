@@ -2,16 +2,19 @@
  * The LiveView wire protocol: ops flow server-to-client, events flow
  * client-to-server.
  *
- * The envelope stays plain TS types, deliberately: it is internal, typed at
- * both ends, and never crosses a trust boundary. The untrusted part is the
- * event payload, which is validated at the dispatch edge. See
- * docs/design/liveview-wire-protocol.md.
+ * Server-to-client frames are plain TS types: the server builds them and the
+ * client trusts its server. Client-to-server messages come from an untrusted
+ * browser, so `WireMessage` is a Schema the gateway decodes at the socket; the
+ * event payload inside it is decoded again per event family at the dispatch
+ * edge (`server/Payload.ts`). See docs/liveview/wire-protocol.md.
  *
  * Ops mirror the subset of `Renderer.Host` methods the kernel calls during a
  * flush. The kernel drains ops at the host's `commit` hook, so one frame
  * carries one batch of Host operations — the batching the spike set out to
  * prove.
  */
+
+import { Schema } from 'effect'
 
 /** JSON-safe values only: the wire cannot carry functions or cycles. */
 export type Json =
@@ -99,33 +102,35 @@ export type Frame =
 	| { readonly type: 'bye'; readonly seq: number; readonly reason: 'replaced' }
 
 /** Client-to-server messages. */
-export type WireMessage =
-	| {
-			readonly type: 'hello'
-			/**
-			 * The page's commit generation at serialization (`window.__lv.gen`,
-			 * 0 without SSR). The session compares it with its own generation:
-			 * equal means the adopted DOM is current and nothing is sent;
-			 * different means the page is stale.
-			 */
-			readonly gen: number
-			/**
-			 * The last frame sequence the client applied, for the entity-owned
-			 * journal replay on reconnect (0: nothing seen).
-			 */
-			readonly seq: number
-			/**
-			 * The display name this connection claims, from the SSR page's
-			 * `__lv.user`. The session turns it into the root's props, so a durable
-			 * session can be viewed by whoever connects. Not authentication.
-			 */
-			readonly user?: string
-	  }
-	| {
-			readonly type: 'event'
-			/** The node the DOM event fired on, as assigned by the server. */
-			readonly target: number
-			readonly event: string
-			readonly payload: unknown
-	  }
-	| { readonly type: 'ping' }
+export const WireMessage = Schema.Union([
+	Schema.Struct({
+		type: Schema.Literal('hello'),
+		/**
+		 * The page's commit generation at serialization (`window.__lv.gen`,
+		 * 0 without SSR). The session compares it with its own generation:
+		 * equal means the adopted DOM is current and nothing is sent;
+		 * different means the page is stale.
+		 */
+		gen: Schema.Int,
+		/**
+		 * The last frame sequence the client applied, for the entity-owned
+		 * journal replay on reconnect (0: nothing seen).
+		 */
+		seq: Schema.Int,
+		/**
+		 * The display name this connection claims, from the SSR page's
+		 * `__lv.user`. The session turns it into the root's props, so a durable
+		 * session can be viewed by whoever connects. Not authentication.
+		 */
+		user: Schema.optionalKey(Schema.String),
+	}),
+	Schema.Struct({
+		type: Schema.Literal('event'),
+		/** The node the DOM event fired on, as assigned by the server. */
+		target: Schema.Int,
+		event: Schema.String,
+		/** Decoded per event family at the dispatch edge. */
+		payload: Schema.Unknown,
+	}),
+])
+export type WireMessage = typeof WireMessage.Type

@@ -197,19 +197,6 @@ export const payloadOf = (
 				pointerType: pressedWith(name, event, fieldState.lastPointer),
 			}
 		}
-		case 'pointerdown': {
-			// Tracked before the payload reads it, as the browser host does.
-			fieldState.lastPointer = pointerTypeOf(event) ?? ''
-			const e = event as PointerEvent
-			return {
-				button: e.button ?? 0,
-				x: e.clientX ?? 0,
-				y: e.clientY ?? 0,
-				...modifiers(event),
-				pointerId: e.pointerId ?? -1,
-				pointerType: pressedWith(name, event, fieldState.lastPointer),
-			}
-		}
 		case 'keydown':
 		case 'keyup': {
 			const e = event as KeyboardEvent

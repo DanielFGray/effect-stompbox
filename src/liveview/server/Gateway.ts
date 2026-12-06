@@ -1,36 +1,52 @@
 /**
  * The render gateway: one Bun WebSocket per connection, translated to the
- * `LiveView` entity's RPCs (design: docs/design/liveview-entity-session.md).
+ * `LiveView` entity's RPCs (design: docs/liveview/entity-session.md).
  *
  *  - GET / → `Paint` → the SSR page embedding `__lv = {session, root, gen,
  *    events, user}`.
  *  - hello {gen, seq, user} → `Join` → the frame stream piped to the socket;
  *    the stream's end (a replacement's `bye`, or `error` after the budget)
  *    closes the socket.
- *  - every other client message → `Event`, buffered until the Join lands.
+ *  - event → `Event`.
  *
  * The session key rides the upgrade URL's `?session=` param (set by the
  * page's `__lv.session`); frames carry sequence numbers so a reconnecting
  * page replays the journal when the range is retained.
  *
- * The gateway is app-agnostic: it takes the component, its shared layer, and
- * an optional `presence` pair. A host that serves more than this protocol
- * (the chat host serves the semantic API too) passes a `route` that runs
- * first and returns undefined to fall through.
+ * The gateway is app-agnostic: it takes the component, mount-level services,
+ * and an optional `presence` pair. A host that serves more than this protocol
+ * passes a `route` that runs first and returns undefined to fall through.
+ *
+ * Bun only: it serves with `Bun.serve` and bundles the browser applier with
+ * `Bun.build` once at startup.
  */
-import { Duration, Effect, Layer, Stream } from 'effect'
-import type { Component } from 'effect/ui'
+import {
+	Array,
+	Duration,
+	Effect,
+	Fiber,
+	Layer,
+	Match,
+	Option,
+	Schema,
+	Stream,
+} from 'effect'
 
+import { WireMessage } from '../Wire.ts'
 import { LiveViewClient, liveviewLayer, type LiveViewHandle } from './Entity.ts'
+import type { LiveComponent } from './Session.ts'
 
 export interface GatewayOptions {
 	readonly port: number
-	/** The component every session mounts. */
-	readonly component: Component.Any
+	/**
+	 * The component every session mounts. Provide its services with
+	 * `Component.provide`; a service it still needs is a type error here.
+	 */
+	readonly component: LiveComponent
 	/** Its initial props; identity arrives later, over `hello`. */
 	readonly props: unknown
-	/** Services every session mount shares, such as one RoomHub. */
-	readonly layer?: Layer.Layer<any> | undefined
+	/** Mount-level services every session shares, such as `Renderer.slowPhases`. */
+	readonly layer?: Layer.Layer<never> | undefined
 	/** Maps a connection's user to the root's props; see liveviewLayer. */
 	readonly identify?: ((user: string) => unknown) | undefined
 	/** How long a session with no requests stays resident. */
@@ -38,10 +54,10 @@ export interface GatewayOptions {
 	/** Seconds an idle HTTP connection may live. SSE needs the ceiling (255);
 	 * the default 10 would drop a quiet subscription between heartbeats. */
 	readonly idleTimeout?: number | undefined
-	/** The browser entry module, bundled once at startup. */
-	readonly clientEntry: string
-	readonly title?: string
-	readonly styles?: string
+	/** The page's `<title>`. */
+	readonly title: string
+	/** CSS for the page's `<style>`. */
+	readonly styles?: string | undefined
 	/** The SSR page's claimed user. Without one the connection is anonymous. */
 	readonly user?:
 		| ((request: Request, sessionKey: string) => string | undefined)
@@ -59,94 +75,109 @@ export interface GatewayOptions {
 		| undefined
 }
 
-interface SocketData {
-	/** The page's `__lv.session`, from the upgrade URL's ?session= param. */
-	readonly sessionKey: string | null
-}
+/** `Bun.build` could not bundle the browser applier. */
+export class ClientBundleFailed extends Schema.TaggedError<
+	ClientBundleFailed,
+	{ readonly brand: unique symbol }
+>()('ClientBundleFailed', {
+	cause: Schema.Defect(),
+}) {}
 
-export const startGateway = (options: GatewayOptions): Effect.Effect<void> =>
+/**
+ * Serves the LiveView until interrupted: the SSR page, the browser bundle and
+ * the WebSocket. Interrupting it stops the server and closes every session.
+ */
+export const startGateway = (options: GatewayOptions) =>
 	Effect.gen(function* () {
 		const client = yield* LiveViewClient
+		// Bun's callbacks run outside any fiber; they run their effects with the
+		// gateway's services.
+		const context = yield* Effect.context()
+		const runFork = Effect.runForkWith(context)
+		const runPromise = Effect.runPromiseWith(context)
 
-		/** The browser bundle, built once at startup: per-request Bun.build is a
-		 * CPU cost and a failure point on the hot path. */
-		const clientBundle = yield* Effect.promise(() =>
-			Bun.build({
-				entrypoints: [options.clientEntry],
-				target: 'browser',
-				format: 'esm',
-			}),
+		// Built once at startup: per-request Bun.build is a CPU cost and a
+		// failure point on the hot path.
+		const build = yield* Effect.tryPromise({
+			try: () =>
+				Bun.build({ entrypoints: [clientEntry], target: 'browser', format: 'esm' }),
+			catch: (cause) => new ClientBundleFailed({ cause }),
+		})
+		const clientBundle = yield* Effect.fromOption(
+			Array.head(build.outputs),
+			() => new ClientBundleFailed({ cause: build.logs }),
 		)
 
 		/** Per-connection state: the claimed handle, and the user it joined as. */
-		const connections = new Map<
-			Bun.ServerWebSocket<SocketData>,
-			{ readonly handle: LiveViewHandle }
-		>()
+		const connections = new Map<Bun.ServerWebSocket<SocketData>, LiveViewHandle>()
 		const users = new Map<Bun.ServerWebSocket<SocketData>, string>()
 		/** The fiber draining each socket's Join stream. A closed socket must
 		 * interrupt it: an un-interrupted stream keeps the RPC active, so the
 		 * entity never goes idle and its mount Scope never closes. */
-		const joinFibers = new Map<
-			Bun.ServerWebSocket<SocketData>,
-			ReturnType<typeof Effect.runFork>
-		>()
+		const joinFibers = new Map<Bun.ServerWebSocket<SocketData>, Fiber.Fiber<void>>()
 
 		const joined = (socket: Bun.ServerWebSocket<SocketData>, user: string): void => {
 			users.set(socket, user)
-			if (options.presence !== undefined) {
-				void Effect.runPromise(options.presence.join(user)).catch((error: unknown) =>
-					console.error('presence join failed:', error),
-				)
-			}
+			if (options.presence !== undefined) runFork(options.presence.join(user))
 		}
 
 		const left = (socket: Bun.ServerWebSocket<SocketData>): void => {
 			const user = users.get(socket)
 			users.delete(socket)
 			if (user !== undefined && options.presence !== undefined) {
-				void Effect.runPromise(options.presence.leave(user)).catch((error: unknown) =>
-					console.error('presence leave failed:', error),
-				)
+				runFork(options.presence.leave(user))
 			}
 		}
 
-		const server = Bun.serve<SocketData>({
-			port: options.port,
-			idleTimeout: options.idleTimeout ?? 255,
-			async fetch(request, server) {
-				const routed = await options.route?.(request)
-				if (routed !== undefined) return routed
-				const url = new URL(request.url)
-				if (url.pathname === '/client.js') {
-					return new Response(clientBundle.outputs[0], {
-						headers: { 'content-type': 'text/javascript' },
-					})
-				}
-				if (url.pathname === '/live') {
-					const sessionKey = url.searchParams.get('session')
-					if (server.upgrade(request, { data: { sessionKey } })) return
-					return new Response('expected websocket', { status: 426 })
-				}
-				if (url.pathname === '/') {
-					const sessionKey = crypto.randomUUID()
-					const user = options.user?.(request, sessionKey)
-					const page = await Effect.runPromise(
-						Effect.gen(function* () {
-							const handle = yield* client.at(sessionKey)
-							const painted = yield* handle.paint()
-							const lv = JSON.stringify({
-								session: sessionKey,
-								root: painted.root,
-								gen: painted.gen,
-								events: painted.events,
-								...(user === undefined ? {} : { user }),
-							})
-							return `<!doctype html>
+		const send = (socket: Bun.ServerWebSocket<SocketData>, frame: unknown): void => {
+			// Bun drops a frame and returns 0 when the socket's buffer is full; a
+			// silent loss would look like a protocol bug.
+			if (socket.send(JSON.stringify(frame)) === 0) {
+				runFork(Effect.logError('dropped a frame: socket backpressure'))
+			}
+		}
+
+		const connect = (
+			socket: Bun.ServerWebSocket<SocketData>,
+			join: { readonly gen: number; readonly seq: number; readonly user?: string },
+		): void => {
+			const handle = client.at(socket.data.sessionKey ?? crypto.randomUUID())
+			connections.set(socket, handle)
+			const fiber = runFork(
+				// The stream ends when this connection is replaced (a `bye` frame
+				// precedes it) or the session errors past its budget.
+				Stream.runForEach(handle.join(join), (frame) =>
+					Effect.sync(() => send(socket, frame)),
+				).pipe(
+					Effect.andThen(Effect.sync(() => socket.close(1000, 'stream ended'))),
+					Effect.catchCause((cause) =>
+						Effect.logError('join stream failed', cause).pipe(
+							Effect.andThen(Effect.sync(() => socket.close(1011, 'session failed'))),
+						),
+					),
+				),
+			)
+			joinFibers.set(socket, fiber)
+			fiber.addObserver(() => joinFibers.delete(socket))
+		}
+
+		const page = (sessionKey: string, user: string | undefined) =>
+			Effect.gen(function* () {
+				const painted = yield* client.at(sessionKey).paint
+				// `user` comes from the request; escaping `<` keeps a claimed name
+				// such as `</script>` from closing the script element.
+				const lv = JSON.stringify({
+					session: sessionKey,
+					root: painted.root,
+					gen: painted.gen,
+					events: painted.events,
+					user,
+				}).replaceAll('<', '\\u003c')
+				return `<!doctype html>
 <html>
   <head>
     <meta charset="utf-8" />
-    <title>${options.title ?? 'efxr'}</title>
+    <title>${options.title}</title>
     ${options.styles === undefined ? '' : `<style>${options.styles}</style>`}
   </head>
   <body>
@@ -155,115 +186,91 @@ export const startGateway = (options: GatewayOptions): Effect.Effect<void> =>
     <script src="/client.js"></script>
   </body>
 </html>`
-						}).pipe(Effect.scoped),
-					)
-					return new Response(page, {
-						headers: { 'content-type': 'text/html' },
-					})
-				}
-				return new Response('not found', { status: 404 })
-			},
-			websocket: {
-				message(socket, raw) {
-					const message = JSON.parse(String(raw)) as {
-						type: string
-						gen?: number
-						seq?: number
-						user?: string
-						target?: number
-						event?: string
-						payload?: unknown
-					}
-					const send = (frame: unknown): void => {
-						// Bun drops a frame and returns 0 when the socket's buffer is
-						// full; a silent loss would look like a protocol bug.
-						if (socket.send(JSON.stringify(frame)) === 0) {
-							console.error('[gateway] dropped a frame: socket backpressure')
-						}
-					}
-					const closeSocket = (code: number, reason: string): void => {
-						socket.close(code, reason)
-					}
-					const connect = (
-						key: string,
-						join: {
-							readonly gen: number
-							readonly seq: number
-							readonly user?: string
-						},
-					): void => {
-						const fiber = Effect.runFork(
-							Effect.gen(function* () {
-								const handle = yield* client.at(key)
-								connections.set(socket, { handle })
-								const frames = handle.join(join)
-								// The stream ends when this connection is replaced (a `bye`
-								// frame precedes it) or the session errors past its budget.
-								yield* Stream.runForEach(frames, (frame) =>
-									Effect.sync(() => send(frame)),
-								)
-								closeSocket(1000, 'stream ended')
-								return void 0
-							}).pipe(
-								Effect.catchCause((cause) => {
-									console.error('join stream failed:', cause)
-									return Effect.sync(() => {
-										closeSocket(1011, 'session failed')
-									})
-								}),
-							),
-						)
-						joinFibers.set(socket, fiber)
-						fiber.addObserver(() => joinFibers.delete(socket))
-					}
-					if (message.type === 'hello') {
-						if (connections.has(socket)) return
-						if (message.user !== undefined) joined(socket, message.user)
-						connect(socket.data.sessionKey ?? crypto.randomUUID(), {
-							gen: message.gen ?? 0,
-							seq: message.seq ?? 0,
-							...(message.user === undefined ? {} : { user: message.user }),
-						})
-						return
-					}
-					const connection = connections.get(socket)
-					if (
-						message.type === 'event' &&
-						message.target !== undefined &&
-						message.event !== undefined
-					) {
-						const event = {
-							target: message.target,
-							event: message.event,
-							payload: message.payload,
-						}
-						if (connection === undefined) {
-							// An event before the hello landed: join fresh and let it be
-							// the first dispatch.
-							connect(socket.data.sessionKey ?? crypto.randomUUID(), {
-								gen: 0,
-								seq: 0,
-							})
-							return
-						}
-						void Effect.runPromise(connection.handle.event(event)).catch(
-							(error: unknown) => console.error('event forward failed:', error),
-						)
-					}
-				},
-				close(socket) {
-					connections.delete(socket)
-					left(socket)
-					// End the Join RPC with the socket, or the entity stays active forever.
-					joinFibers.get(socket)?.interruptUnsafe()
-					joinFibers.delete(socket)
-				},
-			},
-		})
+			})
 
-		console.log(`${options.title ?? 'efxr'} on http://localhost:${server.port}`)
-		yield* Effect.never
+		const onMessage = (socket: Bun.ServerWebSocket<SocketData>, message: WireMessage) =>
+			Match.value(message).pipe(
+				Match.discriminatorsExhaustive('type')({
+					hello: (hello) => {
+						if (connections.has(socket)) return
+						if (hello.user !== undefined) joined(socket, hello.user)
+						connect(socket, hello)
+					},
+					event: (event) => {
+						const handle = connections.get(socket)
+						// An event before any hello: join fresh. The event itself is
+						// dropped; the client sends hello first, so only a misbehaving
+						// client lands here.
+						if (handle === undefined) return connect(socket, { gen: 0, seq: 0 })
+						runFork(
+							handle
+								.event({
+									target: event.target,
+									event: event.event,
+									payload: event.payload,
+								})
+								.pipe(
+									Effect.catchCause((cause) =>
+										Effect.logError('event forward failed', cause),
+									),
+								),
+						)
+					},
+				}),
+			)
+
+		const server = yield* Effect.acquireRelease(
+			Effect.sync(() =>
+				Bun.serve<SocketData>({
+					port: options.port,
+					idleTimeout: options.idleTimeout ?? 255,
+					async fetch(request, server) {
+						const routed = await options.route?.(request)
+						if (routed !== undefined) return routed
+						const url = new URL(request.url)
+						if (url.pathname === '/client.js') {
+							return new Response(clientBundle, {
+								headers: { 'content-type': 'text/javascript' },
+							})
+						}
+						if (url.pathname === '/live') {
+							const sessionKey = url.searchParams.get('session')
+							if (server.upgrade(request, { data: { sessionKey } })) return
+							return new Response('expected websocket', { status: 426 })
+						}
+						if (url.pathname === '/') {
+							const sessionKey = crypto.randomUUID()
+							const html = await runPromise(
+								page(sessionKey, options.user?.(request, sessionKey)),
+							)
+							return new Response(html, { headers: { 'content-type': 'text/html' } })
+						}
+						return new Response('not found', { status: 404 })
+					},
+					websocket: {
+						message(socket, raw) {
+							Option.match(decodeMessage(String(raw)), {
+								onNone: () => runFork(Effect.logWarning('dropped a malformed message')),
+								onSome: (message) => onMessage(socket, message),
+							})
+						},
+						close(socket) {
+							connections.delete(socket)
+							left(socket)
+							// End the Join RPC with the socket, or the entity stays active forever.
+							joinFibers.get(socket)?.interruptUnsafe()
+							joinFibers.delete(socket)
+						},
+					},
+				}),
+			),
+			(server) => Effect.promise(() => server.stop(true)),
+		)
+
+		yield* Effect.log(`${options.title} on http://localhost:${server.port}`)
+		return yield* Effect.never
 	}).pipe(
+		Effect.scoped,
 		Effect.provide(
 			liveviewLayer({
 				component: options.component,
@@ -274,3 +281,20 @@ export const startGateway = (options: GatewayOptions): Effect.Effect<void> =>
 			}),
 		),
 	)
+
+interface SocketData {
+	/** The page's `__lv.session`, from the upgrade URL's ?session= param. */
+	readonly sessionKey: string | null
+}
+
+/** The browser applier beside this module: `.ts` from source, `.js` from the
+ * built package, where tsc has emitted the whole client folder. */
+const clientEntry = Bun.fileURLToPath(
+	new URL(
+		`../client/entry.${import.meta.url.endsWith('.ts') ? 'ts' : 'js'}`,
+		import.meta.url,
+	),
+)
+
+/** The client is untrusted: its messages are decoded once, here. */
+const decodeMessage = Schema.decodeUnknownOption(Schema.fromJsonString(WireMessage))

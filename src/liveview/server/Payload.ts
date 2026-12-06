@@ -22,16 +22,16 @@ const Modifiers = {
 }
 
 const Selection = {
-	selectionStart: Schema.NullOr(Schema.Number),
-	selectionEnd: Schema.NullOr(Schema.Number),
+	selectionStart: Schema.NullOr(Schema.Finite),
+	selectionEnd: Schema.NullOr(Schema.Finite),
 }
 
 const Pointer = Schema.Struct({
-	button: Schema.Number,
-	x: Schema.Number,
-	y: Schema.Number,
+	button: Schema.Finite,
+	x: Schema.Finite,
+	y: Schema.Finite,
 	...Modifiers,
-	pointerId: Schema.Number,
+	pointerId: Schema.Finite,
 	pointerType: Schema.String,
 })
 
@@ -88,7 +88,7 @@ const byEvent: Readonly<Record<string, Schema.Codec<unknown, unknown>>> = {
 	toggle: Toggle,
 	close: Schema.Struct({ returnValue: Schema.String }),
 	cancel: Schema.Struct({ cancelable: Schema.Boolean }),
-	scroll: Schema.Struct({ top: Schema.Number, left: Schema.Number }),
+	scroll: Schema.Struct({ top: Schema.Finite, left: Schema.Finite }),
 	focus: Schema.Struct({ focusVisible: Schema.Boolean }),
 	blur: Schema.Struct({ disabled: Schema.optional(Schema.Boolean) }),
 	focusin: Schema.Struct({ within: Schema.Boolean }),
@@ -107,13 +107,13 @@ const Anything: Schema.Codec<unknown, unknown> = Schema.Record(
 export const schemaFor = (event: string): Schema.Codec<unknown, unknown> =>
 	byEvent[event] ?? Anything
 
-export class EventPayloadError extends Schema.TaggedError<EventPayloadError>()(
-	'EventPayloadError',
-	{
-		event: Schema.String,
-		message: Schema.String,
-	},
-) {}
+export class EventPayloadError extends Schema.TaggedError<
+	EventPayloadError,
+	{ readonly brand: unique symbol }
+>()('EventPayloadError', {
+	event: Schema.String,
+	message: Schema.String,
+}) {}
 
 /**
  * Decodes a payload for `event`, or fails with `EventPayloadError`.
