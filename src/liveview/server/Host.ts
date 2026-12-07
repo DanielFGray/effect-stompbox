@@ -83,11 +83,16 @@ export interface LiveHost {
 	/** `Html.Host` for this tree: the commands a client can perform become ops. */
 	readonly htmlHost: Context.Service.Shape<typeof Html.Host>
 	/**
-	 * The commands recorded before the session's first connection, once: the
-	 * first caller takes them, and later commands are kept by frames only. A
-	 * command is an act, not state, so no snapshot replays it.
+	 * Takes the commands recorded since the last take, before the session's
+	 * first connection. A command is an act, not state, so no snapshot replays
+	 * it: the page runs the ones it takes, and the first Join the rest.
 	 */
 	readonly takeEarlyCommands: () => ReadonlyArray<Op>
+	/**
+	 * Takes the rest and stops keeping them, at the first connection: from
+	 * then on, frames carry every command.
+	 */
+	readonly endEarlyCommands: () => ReadonlyArray<Op>
 }
 
 /** The host emits frames without their sequence number: the entity
@@ -394,7 +399,8 @@ export const makeLiveHost = (
 		dispatchAt,
 		mounts,
 		htmlHost,
-		takeEarlyCommands: () => {
+		takeEarlyCommands: () => earlyCommands?.splice(0) ?? [],
+		endEarlyCommands: () => {
 			const taken = earlyCommands ?? []
 			earlyCommands = undefined
 			return taken

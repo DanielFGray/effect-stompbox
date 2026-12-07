@@ -124,7 +124,8 @@ component as soon as the server records them.
 they throw a defect that names the call. Code that needs them runs in a `LiveMount` body.
 
 A command recorded before any browser is connected (one issued from `init`) waits for the
-first page, in `__lv.commands`, or for the first Join, after its snapshot. See
+page, in `__lv.commands`. One recorded after the page's render, or with no page, waits for
+the first Join, after its snapshot. See
 [client-hooks.md §6](client-hooks.md).
 
 ## 3. Node identity

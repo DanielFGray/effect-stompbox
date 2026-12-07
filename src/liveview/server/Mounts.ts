@@ -97,7 +97,7 @@ export const makeMountTable = (options: {
 					flushSoon()
 				}
 			})
-			yield* definition.stream ? Effect.forever(receive) : receive
+			return yield* Effect.forever(receive)
 		}).pipe(
 			Effect.onExit(() =>
 				Effect.sync(() => {

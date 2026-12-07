@@ -32,10 +32,18 @@ export const isMountOp = (op: Op): op is MountOp =>
 
 export class Widgets<N> {
 	private readonly running = new Map<number, Widget>()
+	/**
+	 * The last `seq` posted per instance. It outlives a widget stopped by a
+	 * reset: results queued while the socket was down reach the server after
+	 * the snapshot that restarts the widget, so the restarted widget continues
+	 * from here, not from the snapshot's `seq`. An `unmount` ends the instance.
+	 */
+	private readonly lastPosted = new Map<number, number>()
 
 	constructor(
 		private readonly registry: Registry,
-		private readonly post: (message: MountResultMessage) => void,
+		/** Sends or queues a result; false when it was dropped. */
+		private readonly post: (message: MountResultMessage) => boolean,
 		private readonly warn: (message: string, cause?: unknown) => void,
 	) {}
 
@@ -54,7 +62,7 @@ export class Widgets<N> {
 				if (Result.isFailure(args)) {
 					return this.warn(`${widget.definition.name}: args do not decode`, args.failure)
 				}
-				widget.lastAck = Math.max(widget.lastAck, op.ack)
+				acked(widget, op.ack)
 				// Args rendered before the server applied every result we sent would
 				// rewind the widget: hold the newest until the server catches up.
 				if (op.ack >= widget.awaited) {
@@ -68,13 +76,14 @@ export class Widgets<N> {
 			case 'mountAck': {
 				const widget = this.running.get(op.mid)
 				if (widget === undefined) return
-				widget.lastAck = Math.max(widget.lastAck, op.ack)
+				acked(widget, op.ack)
 				// The server applied every result and its args are still the held
 				// ones, so they are current.
 				if (op.ack >= widget.awaited) release(widget)
 				return
 			}
 			case 'unmount':
+				this.lastPosted.delete(op.mid)
 				return this.stop(op.mid)
 		}
 	}
@@ -121,13 +130,14 @@ export class Widgets<N> {
 			return this.warn(`${name}: args do not decode`, args.failure)
 		this.stop(mid)
 		const changes = Effect.runSync(Queue.unbounded<unknown>())
+		const posted = Math.max(seq, this.lastPosted.get(mid) ?? 0)
 		const widget: Widget = {
 			mid,
 			nodeId,
 			definition,
 			changes,
-			posted: seq,
-			awaited: seq,
+			posted,
+			awaited: posted,
 			lastAck: seq,
 			held: undefined,
 			fiber: undefined,
@@ -138,9 +148,13 @@ export class Widgets<N> {
 			if (Result.isFailure(encoded)) {
 				return this.warn(`${name}: a result does not encode`, encoded.failure)
 			}
-			widget.posted++
-			widget.awaited = widget.posted
-			this.post({ type: 'mountResult', mid, seq: widget.posted, result: encoded.success })
+			const next = widget.posted + 1
+			if (!this.post({ type: 'mountResult', mid, seq: next, result: encoded.success })) {
+				return this.warn(`${name}: a result was dropped while the socket was down`)
+			}
+			widget.posted = next
+			widget.awaited = next
+			this.lastPosted.set(mid, next)
 		}
 		const fiber = Effect.runFork(
 			Stream.runForEach(
@@ -181,6 +195,16 @@ interface Widget {
 	/** Args rendered before the server applied every result, newest only. */
 	held: { readonly args: unknown } | undefined
 	fiber: Fiber.Fiber<void> | undefined
+}
+
+/**
+ * Records an ack. An ack past `posted` means the server applied results this
+ * widget did not send (a predecessor's, queued across a reconnect): the next
+ * result must follow them, or the server drops it as stale.
+ */
+const acked = (widget: Widget, ack: number): void => {
+	widget.lastAck = Math.max(widget.lastAck, ack)
+	widget.posted = Math.max(widget.posted, ack)
 }
 
 const deliver = (widget: Widget, args: unknown): void => {

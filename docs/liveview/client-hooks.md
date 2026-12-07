@@ -35,8 +35,8 @@ export const AttachEditor = LiveMount.makeStream(
 export const mounts = LiveMount.registry([AttachEditor])
 ```
 
-`LiveMount.makeStream`, and `LiveMount.make` for a body with one result, return a real Effect
-UI `Mount` factory. Views call it and `Mount.map` it as any mount, Scene tests assert on it
+`LiveMount.makeStream` returns a real Effect UI `Mount` factory. A body with one result,
+such as a measurement, is a stream that emits once. Views call it and `Mount.map` it as any mount, Scene tests assert on it
 with `expectMount`, and on `BrowserHost` the body runs natively. It also keeps what liveview
 needs: the args Schema, the result Schema and the body.
 
@@ -172,9 +172,10 @@ again at 1, which would make every later ack look stale.
 A command is an act, not state, so a snapshot does not replay it. Commands recorded before
 the session's first connection, such as an `autofocus`-style focus in `init`, would otherwise
 be lost: the SSR page cannot express them, and a fresh client resets from a snapshot. The
-host keeps those commands until the first `Paint` or `Join` takes them: `Paint` puts them in
-`__lv.commands`, which the client runs after adoption, and a `Join` with no `Paint` before it
-sends them after the snapshot.
+host keeps those commands until the first `Join`. `Paint` takes the ones kept so far and puts
+them in `__lv.commands`, which the client runs after adoption. The first `Join` sends the
+rest after its snapshot: all of them with no page, and with a page the ones recorded after its
+render.
 
 ## 7. First paint and reconnect
 

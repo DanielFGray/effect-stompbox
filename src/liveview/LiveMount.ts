@@ -9,7 +9,7 @@
  *
  * This module is imported by the browser bundle, so it imports no server code.
  */
-import { Effect, Result, Schema, Stream } from 'effect'
+import { Result, Schema, Stream } from 'effect'
 import type { Command } from 'effect/ui'
 import { Mount } from 'effect/ui'
 
@@ -18,9 +18,6 @@ export interface Definition<Args = any, A = any, Node = any> {
 	readonly name: string
 	readonly args: Codec<Args>
 	readonly result: Codec<A>
-	/** Whether the body reports any number of results (`makeStream`) or one (`make`). */
-	readonly stream: boolean
-	/** The body as a Stream of results, for `make` and `makeStream` alike. */
 	readonly body: (
 		node: Node,
 		args: Args,
@@ -41,7 +38,7 @@ export type LiveMount<Args, A, Node> = Mount.Factory<Args, A, Node, never> & {
 	readonly [TypeId]: Definition<Args, A, Node>
 }
 
-/** The options of `make` and `makeStream`: Effect UI's, plus the result Schema. */
+/** The options of `makeStream`: Effect UI's, plus the result Schema. */
 export interface Options<In extends Command.ArgsInput, A, Node> {
 	readonly args?: In | undefined
 	/** Decodes a result arriving from the browser, which is untrusted input. */
@@ -70,32 +67,8 @@ export const makeStream = <
 	define(
 		name,
 		options,
-		true,
 		body,
 		Mount.makeStream(name, effectUiOptions(options) as never, body),
-	)
-
-/** A mount whose body ends with one result, such as a measurement. */
-export const make = <
-	const Name extends string,
-	const In extends Command.ArgsInput = {},
-	A = never,
-	Node = unknown,
->(
-	name: Name,
-	options: Options<In, A, Node>,
-	body: (
-		node: Node,
-		args: Command.ArgsOf<In>,
-		changes: Stream.Stream<Command.ArgsOf<In>>,
-	) => Effect.Effect<A>,
-): LiveMount<Command.ArgsOf<In>, A, Node> =>
-	define(
-		name,
-		options,
-		false,
-		(node, args, changes) => Stream.fromEffect(body(node, args, changes)),
-		Mount.make(name, effectUiOptions(options) as never, body),
 	)
 
 /** The mounts one app defines, by name: what a session and a client run. */
@@ -119,7 +92,6 @@ const TypeId = '~@danielfgray/stompbox/liveview/LiveMount' as const
 const define = <Args, A, Node>(
 	name: string,
 	options: Options<any, A, Node>,
-	stream: boolean,
 	body: Definition<Args, A, Node>['body'],
 	factory: Mount.Factory<Args, A, Node, never>,
 ): LiveMount<Args, A, Node> =>
@@ -129,15 +101,14 @@ const define = <Args, A, Node>(
 			// `factory.args` is the Struct Effect UI built from `options.args`.
 			args: jsonCodec(factory.args as Schema.Codec<Args, any>),
 			result: jsonCodec(options.result),
-			stream,
 			body,
 		},
 	})
 
 /**
- * The options Effect UI's `Mount.make` and `Mount.makeStream` take. Their
- * option types are computed from `In`, which TypeScript cannot reduce while
- * `In` is a type parameter, so the callers cast the result to `never`.
+ * The options Effect UI's `Mount.makeStream` takes. Their types are computed
+ * from `In`, which TypeScript cannot reduce while `In` is a type parameter,
+ * so the caller casts the result to `never`.
  */
 const effectUiOptions = <In extends Command.ArgsInput, A, Node>(
 	options: Options<In, A, Node>,

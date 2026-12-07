@@ -311,7 +311,10 @@ export class LiveClient {
 			}
 			case 'command': {
 				const node = this.nodes.node(op.id)
-				if (node instanceof HTMLElement) runCommand(node, op.name, op.options)
+				// Effect UI's commands take an HTML or an SVG element.
+				if (node instanceof HTMLElement || node instanceof SVGElement) {
+					runCommand(node, op.name, op.options)
+				}
 				break
 			}
 		}
@@ -383,14 +386,17 @@ export class LiveClient {
 		this.send(JSON.stringify(message))
 	}
 
-	private send(wire: string): void {
+	/** Sends now, or queues for the next socket; false when the queue is full. */
+	private send(wire: string): boolean {
 		if (this.socket?.readyState === WebSocket.OPEN) {
 			this.socket.send(wire)
-		} else if (this.outbox.length < 64) {
-			// The page paints before the socket opens, and a dropped socket
-			// reconnects; a click or a widget's result still counts.
-			this.outbox.push(wire)
+			return true
 		}
+		if (this.outbox.length >= 64) return false
+		// The page paints before the socket opens, and a dropped socket
+		// reconnects; a click or a widget's result still counts.
+		this.outbox.push(wire)
+		return true
 	}
 
 	/** Records an edit, so its echo is skipped when the server answers. */
@@ -444,7 +450,11 @@ export class LiveClient {
 
 /** Performs an element command the server recorded (client-hooks.md §6), as
  * Effect UI's browser host does. `options` is `null` when the call had none. */
-const runCommand = (element: HTMLElement, name: Command, options: Json): void => {
+const runCommand = (
+	element: HTMLElement | SVGElement,
+	name: Command,
+	options: Json,
+): void => {
 	switch (name) {
 		case 'focus':
 			return element.focus((options ?? undefined) as FocusOptions | undefined)

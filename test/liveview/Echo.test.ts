@@ -95,7 +95,10 @@ const typeOverSlowLink = (naive: boolean) =>
 		const element = {}
 		const widgets = new Widgets<object>(
 			mounts,
-			(message) => toServer(() => session.result(message)),
+			(message) => {
+				toServer(() => session.result(message))
+				return true
+			},
 			(message) => {
 				throw new Error(message)
 			},

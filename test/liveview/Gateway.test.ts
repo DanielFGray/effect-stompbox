@@ -1,14 +1,14 @@
 import { assert, expect, layer } from '@effect/vitest'
-import { Effect, Layer, Option, Queue, Schema, Stream } from 'effect'
+import { Effect, Layer, Option, Queue, Schema } from 'effect'
 import * as FetchHttpClient from 'effect/http/FetchHttpClient'
 import * as HttpClient from 'effect/http/HttpClient'
 import * as Socket from 'effect/socket/Socket'
 import { Component, Mount, UiSchema } from 'effect/ui'
 import { Html, HtmlCommand } from 'effect/ui/html'
 
-import { LiveMount } from '../../src/liveview/mount.ts'
 import { FrameSchema } from '../../src/liveview/server/Entity.ts'
 import { Gateway } from '../../src/liveview/server/Gateway.ts'
+import { mounts, Title } from './fixtures/title.ts'
 
 // The gateway on a loopback port, driven the way the browser applier drives
 // it: GET the page, read `__lv`, open /live, send hello, send events.
@@ -174,12 +174,6 @@ layer(
 	)
 })
 
-// The server never runs a mount body: the browser does. This one stands in.
-const Title = LiveMount.makeStream(
-	'Title',
-	{ args: { text: Schema.String }, result: Schema.String },
-	() => Stream.never,
-)
 const TitleMessage = UiSchema.TaggedEnum({ ChangedTitle: { text: Schema.String } })
 const TitleField = Html.component({
 	name: 'TitleField',
@@ -205,13 +199,23 @@ layer(
 			component: TitleField,
 			props: {},
 			title: 'mount test',
-			mounts: LiveMount.registry([Title]),
+			mounts,
+			client: Bun.fileURLToPath(new URL('./fixtures/client.ts', import.meta.url)),
 		}),
 		FetchHttpClient.layer,
 		Socket.layerWebSocketConstructorGlobal,
 	),
 	{ excludeTestServices: true },
 )('Gateway mounts', (it) => {
+	it.effect('bundles the app’s own client entry, with its mounts', () =>
+		Effect.gen(function* () {
+			const { url } = yield* Gateway
+			const bundle = yield* HttpClient.get(new URL('/client.js', url))
+			assert.strictEqual(bundle.status, 200)
+			assert.include(yield* bundle.text, 'title fixture body')
+		}),
+	)
+
 	it.effect('lists the mount in the page and answers its result over the socket', () =>
 		Effect.gen(function* () {
 			const { state } = yield* fetchPage('')

@@ -259,8 +259,9 @@ export const liveviewLayer = (options: {
 									number({ type: 'ops', ops: snapshot }) as Frame,
 								)
 							}
-							// Commands from before any connection, when no Paint took them.
-							const early = session.host.takeEarlyCommands()
+							// Commands from before any connection that no Paint took: all
+							// of them with no page, those after the page's render with one.
+							const early = session.host.endEarlyCommands()
 							if (early.length > 0) {
 								Queue.offerUnsafe(mailbox, number({ type: 'ops', ops: early }) as Frame)
 							}
