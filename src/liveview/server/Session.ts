@@ -80,7 +80,7 @@ export interface Session {
 }
 
 /**
- * Mounts a LiveView component with no transport: the session `startGateway`
+ * Mounts a LiveView component with no transport: the session `Gateway.layer`
  * runs per connection, and a headless test harness. Frames reach `setOnFrame`;
  * events enter through `dispatch`. The mount lives until `close` or the end of
  * the caller's scope.

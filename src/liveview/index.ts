@@ -1,8 +1,4 @@
-export {
-	ClientBundleFailed,
-	type GatewayOptions,
-	startGateway,
-} from './server/Gateway.ts'
+export { ClientBundleFailed, type GatewayOptions, Gateway } from './server/Gateway.ts'
 export {
 	type LiveComponent,
 	makeSession,

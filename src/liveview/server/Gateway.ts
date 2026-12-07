@@ -22,6 +22,7 @@
  */
 import {
 	Array,
+	Context,
 	Duration,
 	Effect,
 	Fiber,
@@ -84,10 +85,29 @@ export class ClientBundleFailed extends Schema.TaggedError<
 }) {}
 
 /**
- * Serves the LiveView until interrupted: the SSR page, the browser bundle and
- * the WebSocket. Interrupting it stops the server and closes every session.
+ * A running LiveView server: the SSR page, the browser bundle and the
+ * WebSocket. Run one with `Layer.launch(Gateway.layer(options))`; closing the
+ * layer's scope stops the server and closes every session.
  */
-export const startGateway = (options: GatewayOptions) =>
+export class Gateway extends Context.Service<Gateway, { readonly url: URL }>()(
+	'@danielfgray/stompbox/liveview/Gateway',
+) {
+	/** Serves `options.component` on `options.port` (0 picks a free port; read it from `url`). */
+	static readonly layer = (options: GatewayOptions) =>
+		Layer.effect(this, serve(options)).pipe(
+			Layer.provide(
+				liveviewLayer({
+					component: options.component,
+					props: options.props,
+					identify: options.identify,
+					entityMaxIdleTime: options.entityMaxIdleTime,
+					layer: options.layer,
+				}),
+			),
+		)
+}
+
+const serve = (options: GatewayOptions) =>
 	Effect.gen(function* () {
 		const client = yield* LiveViewClient
 		// Bun's callbacks run outside any fiber; they run their effects with the
@@ -267,20 +287,9 @@ export const startGateway = (options: GatewayOptions) =>
 			(server) => Effect.promise(() => server.stop(true)),
 		)
 
-		yield* Effect.log(`${options.title} on http://localhost:${server.port}`)
-		return yield* Effect.never
-	}).pipe(
-		Effect.scoped,
-		Effect.provide(
-			liveviewLayer({
-				component: options.component,
-				props: options.props,
-				identify: options.identify,
-				entityMaxIdleTime: options.entityMaxIdleTime,
-				layer: options.layer,
-			}),
-		),
-	)
+		yield* Effect.log(`${options.title} on ${server.url}`)
+		return { url: server.url }
+	})
 
 interface SocketData {
 	/** The page's `__lv.session`, from the upgrade URL's ?session= param. */
