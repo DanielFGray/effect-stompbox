@@ -1,0 +1,227 @@
+import { assert, expect, layer } from '@effect/vitest'
+import { Effect, Layer, Option, Queue, Schema } from 'effect'
+import * as FetchHttpClient from 'effect/http/FetchHttpClient'
+import * as HttpClient from 'effect/http/HttpClient'
+import * as Socket from 'effect/socket/Socket'
+import { UiSchema } from 'effect/ui'
+import { Html } from 'effect/ui/html'
+
+import { FrameSchema } from '../../src/liveview/server/Entity.ts'
+import { Gateway } from '../../src/liveview/server/Gateway.ts'
+
+// The gateway on a loopback port, driven the way the browser applier drives
+// it: GET the page, read `__lv`, open /live, send hello, send events.
+
+const CounterMessage = UiSchema.TaggedEnum({ ClickedIncrement: {} })
+
+const Counter = Html.component({
+	name: 'Counter',
+	model: Schema.Struct({ count: Schema.Int }),
+	message: CounterMessage,
+}).make({
+	init: () => ({ count: 0 }),
+	update: { ClickedIncrement: ($) => $.evolve({ count: (n) => n + 1 }) },
+	view: (h, model) =>
+		h.div.children(
+			h.button.on('click', CounterMessage.ClickedIncrement()).children('increment'),
+			h.output.children(String(model.count)),
+			h.button
+				// Fault injection: a handler that throws fails the root, which is the
+				// crash the session must restart from. Effect UI's update is
+				// synchronous, so a throw is the only way to inject one.
+				.on('click', () => {
+					throw new Error('fixture crash')
+				})
+				.children('crash'),
+		),
+})
+
+const served = Gateway.layer({
+	port: 0,
+	component: Counter,
+	props: {},
+	title: 'gateway test',
+	user: (request) => new URL(request.url).searchParams.get('user') ?? undefined,
+})
+
+layer(
+	Layer.mergeAll(served, FetchHttpClient.layer, Socket.layerWebSocketConstructorGlobal),
+	{ excludeTestServices: true },
+)('Gateway on a loopback port', (it) => {
+	it.effect('escapes a claimed user in the page and serves the applier', () =>
+		Effect.gen(function* () {
+			const claimed = '</script><script>alert(1)</script>'
+			const { html, state } = yield* openPage(`?user=${encodeURIComponent(claimed)}`)
+			assert.notInclude(html, '<script>alert(1)')
+			assert.deepStrictEqual(state.user, claimed)
+
+			const { url } = yield* Gateway
+			const bundle = yield* HttpClient.get(new URL('/client.js', url))
+			assert.strictEqual(bundle.status, 200)
+			assert.include(bundle.headers['content-type'], 'javascript')
+		}),
+	)
+
+	it.effect('adopts a current page with no frames, then patches a click', () =>
+		Effect.gen(function* () {
+			const page = yield* openPage('')
+			const live = yield* connect(page.state.session)
+			yield* live.send({ type: 'hello', gen: page.state.gen, seq: 0 })
+			yield* live.send(click(page.buttons.increment))
+			// The first frame is the click's patch: a matched hello sent nothing.
+			expect(yield* live.next).toMatchObject({
+				type: 'ops',
+				ops: expect.arrayContaining([
+					expect.objectContaining({ op: 'setText', text: '1' }),
+				]),
+			})
+		}).pipe(Effect.scoped),
+	)
+
+	it.effect('drops a malformed message and keeps the connection', () =>
+		Effect.gen(function* () {
+			const page = yield* openPage('')
+			const live = yield* connect(page.state.session)
+			// A hello without `seq` does not decode, so the gateway does not join on it.
+			yield* live.sendRaw(JSON.stringify({ type: 'hello', gen: page.state.gen }))
+			yield* live.send({ type: 'hello', gen: page.state.gen, seq: 0 })
+			yield* live.send(click(page.buttons.increment))
+			expect(yield* live.next).toMatchObject({ type: 'ops' })
+		}).pipe(Effect.scoped),
+	)
+
+	it.effect('replays the missed frames to a reconnect, with no reset', () =>
+		Effect.gen(function* () {
+			const page = yield* openPage('')
+			const patch = yield* Effect.gen(function* () {
+				const first = yield* connect(page.state.session)
+				yield* first.send({ type: 'hello', gen: page.state.gen, seq: 0 })
+				yield* first.send(click(page.buttons.increment))
+				return yield* first.next
+			}).pipe(Effect.scoped)
+
+			const second = yield* connect(page.state.session)
+			// This client applied everything before the click's patch.
+			yield* second.send({ type: 'hello', gen: page.state.gen, seq: patch.seq - 1 })
+			assert.deepStrictEqual(yield* second.next, patch)
+		}).pipe(Effect.scoped),
+	)
+
+	it.effect('restarts a crashed root with a reset and a fresh tree', () =>
+		Effect.gen(function* () {
+			const page = yield* openPage('')
+			const live = yield* connect(page.state.session)
+			yield* live.send({ type: 'hello', gen: page.state.gen, seq: 0 })
+			yield* live.send(click(page.buttons.crash))
+			expect(yield* live.next).toMatchObject({ type: 'reset', reason: 'crashed' })
+			// The ops after a reset tear the dead tree down, then mount a fresh
+			// one, possibly over several frames: wait for the count's new text.
+			yield* live.next.pipe(
+				Effect.repeat({
+					until: (frame) => frame.type === 'ops' && frame.ops.some(freshCount),
+				}),
+				Effect.timeout('5 seconds'),
+			)
+		}).pipe(Effect.scoped),
+	)
+})
+
+layer(FetchHttpClient.layer, { excludeTestServices: true })('Gateway lifetime', (it) => {
+	it.effect('stops serving when its layer closes', () =>
+		Effect.gen(function* () {
+			const { url } = yield* Gateway.pipe(Effect.provide(served), Effect.scoped)
+			yield* Effect.flip(HttpClient.get(url))
+		}),
+	)
+})
+
+/** The page's `window.__lv`, as the browser applier reads it. */
+const PageState = Schema.Struct({
+	session: Schema.String,
+	root: Schema.Int,
+	gen: Schema.Int,
+	events: Schema.Array(
+		Schema.Tuple([Schema.Int, Schema.Record(Schema.String, Schema.Boolean)]),
+	),
+	user: Schema.optionalKey(Schema.String),
+})
+
+const decodePageState = Schema.decodeUnknownEffect(Schema.fromJsonString(PageState))
+
+/** GETs the SSR page and reads its state and the fixture's two buttons. */
+const openPage = (query: string) =>
+	Effect.gen(function* () {
+		const { url } = yield* Gateway
+		const html = yield* HttpClient.get(new URL(`/${query}`, url)).pipe(
+			Effect.flatMap((response) => response.text),
+		)
+		const state = yield* Effect.fromOption(
+			Option.fromNullishOr(/window\.__lv = (.*?)<\/script>/.exec(html)?.[1]),
+		).pipe(Effect.flatMap(decodePageState))
+		const button = (label: string) =>
+			Option.fromNullishOr(
+				new RegExp(`<button data-lv="(\\d+)"[^>]*><!--lv:\\d+-->${label}<`).exec(
+					html,
+				)?.[1],
+			).pipe(Option.map(Number))
+		const buttons = yield* Effect.fromOption(
+			Option.all({ increment: button('increment'), crash: button('crash') }),
+		)
+		return { html, state, buttons }
+	})
+
+const click = (target: number) => ({
+	type: 'event' as const,
+	target,
+	event: 'click',
+	// The payload the browser applier sends for a click.
+	payload: {
+		button: 0,
+		x: 0,
+		y: 0,
+		shift: false,
+		ctrl: false,
+		alt: false,
+		meta: false,
+		pointerId: -1,
+		pointerType: '',
+	},
+})
+
+const freshCount = Schema.is(
+	Schema.Struct({ op: Schema.Literal('createText'), text: Schema.Literal('0') }),
+)
+
+const decodeFrame = Schema.decodeUnknownEffect(Schema.fromJsonString(FrameSchema))
+
+/**
+ * Opens /live for a session. Frames arrive in order on `next`; the socket
+ * closes with the enclosing scope.
+ */
+const connect = (session: string) =>
+	Effect.gen(function* () {
+		const { url } = yield* Gateway
+		const live = new URL(`/live?session=${session}`, url)
+		live.protocol = 'ws:'
+		const socket = yield* Socket.makeWebSocket(live.href)
+		const pull = yield* Socket.readerString(socket)
+		const writer = yield* socket.writer
+		const frames = yield* Queue.unbounded<
+			typeof FrameSchema.Type,
+			Socket.SocketError | Schema.SchemaError
+		>()
+		yield* pull.pipe(
+			Effect.flatMap(Effect.forEach((raw) => decodeFrame(raw))),
+			Effect.flatMap((batch) => Queue.offerAll(frames, batch)),
+			Effect.forever,
+			// A closed or failed reader fails `next` instead of leaving it waiting.
+			Effect.catchCause((cause) => Queue.failCause(frames, cause)),
+			Effect.forkScoped,
+		)
+		return {
+			send: (message: Record<string, unknown>) => writer.write(JSON.stringify(message)),
+			sendRaw: (text: string) => writer.write(text),
+			// A frame that never comes fails the test here, not at vitest's timeout.
+			next: Queue.take(frames).pipe(Effect.timeout('5 seconds')),
+		}
+	})
