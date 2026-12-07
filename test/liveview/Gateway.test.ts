@@ -1,11 +1,12 @@
 import { assert, expect, layer } from '@effect/vitest'
-import { Effect, Layer, Option, Queue, Schema } from 'effect'
+import { Effect, Layer, Option, Queue, Schema, Stream } from 'effect'
 import * as FetchHttpClient from 'effect/http/FetchHttpClient'
 import * as HttpClient from 'effect/http/HttpClient'
 import * as Socket from 'effect/socket/Socket'
-import { Component, UiSchema } from 'effect/ui'
+import { Component, Mount, UiSchema } from 'effect/ui'
 import { Html, HtmlCommand } from 'effect/ui/html'
 
+import { LiveMount } from '../../src/liveview/mount.ts'
 import { FrameSchema } from '../../src/liveview/server/Entity.ts'
 import { Gateway } from '../../src/liveview/server/Gateway.ts'
 
@@ -173,6 +174,67 @@ layer(
 	)
 })
 
+// The server never runs a mount body: the browser does. This one stands in.
+const Title = LiveMount.makeStream(
+	'Title',
+	{ args: { text: Schema.String }, result: Schema.String },
+	() => Stream.never,
+)
+const TitleMessage = UiSchema.TaggedEnum({ ChangedTitle: { text: Schema.String } })
+const TitleField = Html.component({
+	name: 'TitleField',
+	model: Schema.Struct({ text: Schema.String }),
+	message: TitleMessage,
+}).make({
+	init: () => ({ text: 'draft' }),
+	update: { ChangedTitle: ($, { text }) => $.evolve({ text }) },
+	view: (h, model) =>
+		h.div.children(
+			h.div.onMount(
+				Title({ text: model.text }).pipe(
+					Mount.map((text) => TitleMessage.ChangedTitle({ text })),
+				),
+			),
+		),
+})
+
+layer(
+	Layer.mergeAll(
+		Gateway.layer({
+			port: 0,
+			component: TitleField,
+			props: {},
+			title: 'mount test',
+			mounts: LiveMount.registry([Title]),
+		}),
+		FetchHttpClient.layer,
+		Socket.layerWebSocketConstructorGlobal,
+	),
+	{ excludeTestServices: true },
+)('Gateway mounts', (it) => {
+	it.effect('lists the mount in the page and answers its result over the socket', () =>
+		Effect.gen(function* () {
+			const { state } = yield* fetchPage('')
+			const [[mid, , name, args, seq] = []] = state.mounts
+			expect({ name, args, seq }).toEqual({
+				name: 'Title',
+				args: { text: 'draft' },
+				seq: 0,
+			})
+
+			const live = yield* connect(state.session)
+			yield* live.send({ type: 'hello', gen: state.gen, seq: 0 })
+			yield* live.send({ type: 'mountResult', mid, seq: 1, result: 'final' })
+			expect(yield* live.next).toMatchObject({
+				type: 'ops',
+				ops: expect.arrayContaining([
+					{ op: 'mountArgs', mid, ack: 1, args: { text: 'final' } },
+				]),
+			})
+		}).pipe(Effect.scoped),
+	)
+})
+
 layer(FetchHttpClient.layer, { excludeTestServices: true })('Gateway lifetime', (it) => {
 	it.effect('stops serving when its layer closes', () =>
 		Effect.gen(function* () {
@@ -192,6 +254,9 @@ const PageState = Schema.Struct({
 	),
 	user: Schema.optionalKey(Schema.String),
 	commands: Schema.Array(Schema.Unknown),
+	mounts: Schema.Array(
+		Schema.Tuple([Schema.Int, Schema.Int, Schema.String, Schema.Unknown, Schema.Int]),
+	),
 })
 
 const decodePageState = Schema.decodeUnknownEffect(Schema.fromJsonString(PageState))
