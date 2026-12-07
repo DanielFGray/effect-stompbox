@@ -16,10 +16,13 @@
  * and never travels: the client adopts its own root element with the id the
  * `ready` frame names.
  */
+import type { Context } from 'effect'
 import { Renderer, View } from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
-import type { Frame, Json, Op } from '../Wire.ts'
+import type { Registry } from '../LiveMount.ts'
+import type { Command, Frame, Json, Op } from '../Wire.ts'
+import { makeMountTable, type MountTable } from './Mounts.ts'
 
 export interface LiveNode {
 	readonly id: number
@@ -75,6 +78,16 @@ export interface LiveHost {
 	readonly dropTree: () => void
 	/** Resolves a client event: innermost handler wins, like composedPath. */
 	readonly dispatchAt: (targetId: number, event: string, payload: unknown) => boolean
+	/** The live mount instances: results from the browser, and `__lv.mounts`. */
+	readonly mounts: Pick<MountTable, 'result' | 'entries'>
+	/** `Html.Host` for this tree: the commands a client can perform become ops. */
+	readonly htmlHost: Context.Service.Shape<typeof Html.Host>
+	/**
+	 * The commands recorded before the session's first connection, once: the
+	 * first caller takes them, and later commands are kept by frames only. A
+	 * command is an act, not state, so no snapshot replays it.
+	 */
+	readonly takeEarlyCommands: () => ReadonlyArray<Op>
 }
 
 /** The host emits frames without their sequence number: the entity
@@ -82,17 +95,66 @@ export interface LiveHost {
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
 export type UnsequencedFrame = DistributiveOmit<Frame, 'seq'>
 
-export const makeLiveHost = (emit: (frame: UnsequencedFrame) => void): LiveHost => {
+export const makeLiveHost = (
+	emit: (frame: UnsequencedFrame) => void,
+	registry: Registry = new Map(),
+): LiveHost => {
 	let nextId = 0
 	const byId = new Map<number, LiveNode>()
 	let buffer: Array<Op> = []
-	/** Commit generation: how many flushes have emitted. The SSR page embeds
+	/** Commit generation: how many frames have emitted. The SSR page embeds
 	 * the generation at serialization; a hello that matches means the adopted
 	 * DOM is current. */
 	let generation = 0
 
 	const record = (op: Op): void => {
 		buffer.push(op)
+	}
+
+	const flush = (): void => {
+		if (buffer.length === 0) return
+		const ops = buffer
+		buffer = []
+		generation++
+		emit({ type: 'ops', ops })
+	}
+
+	// Mount starts, mount ends and commands are recorded outside a render, after
+	// the commit that would have carried them; they leave in a frame of their own.
+	let flushQueued = false
+	const flushSoon = (): void => {
+		if (flushQueued) return
+		flushQueued = true
+		queueMicrotask(() => {
+			flushQueued = false
+			flush()
+		})
+	}
+
+	const mounts = makeMountTable({ registry, record, flushSoon })
+
+	let earlyCommands: Array<Op> | undefined = []
+	const command =
+		(name: Command) =>
+		(element: globalThis.Element, options?: unknown): void => {
+			const op: Op = {
+				op: 'command',
+				id: (element as unknown as LiveNode).id,
+				name,
+				options: jsonOf(options),
+			}
+			record(op)
+			earlyCommands?.push(op)
+			flushSoon()
+		}
+	const htmlHost: Context.Service.Shape<typeof Html.Host> = {
+		focus: command('focus'),
+		blur: command('blur'),
+		scrollIntoView: command('scrollIntoView'),
+		select: command('select'),
+		measure: () => refuse('measure'),
+		requestSubmit: () => refuse('requestSubmit'),
+		showPicker: () => refuse('showPicker'),
 	}
 
 	const acquire = (node: LiveNode): LiveNode => {
@@ -135,7 +197,7 @@ export const makeLiveHost = (emit: (frame: UnsequencedFrame) => void): LiveHost 
 	const host: Renderer.Host<LiveNode> = {
 		elements: [Html.name],
 		controlled: new Set(['value', 'checked', 'selected', 'open']),
-		runsMounts: false,
+		runsMounts: mounts.runsMounts,
 
 		createElement: (tag) => {
 			const node = makeNode({
@@ -177,16 +239,7 @@ export const makeLiveHost = (emit: (frame: UnsequencedFrame) => void): LiveHost 
 
 		setProp: (node, name, value) => {
 			node.props[name] = value
-			// The wire is JSON-only: a non-serializable prop stays server-side and
-			// the client receives null. Html vocabulary props are primitives, so
-			// this only guards against a vocabulary this host does not know.
-			let wire: Json = null
-			try {
-				wire = JSON.parse(JSON.stringify(value ?? null)) as Json
-			} catch {
-				wire = null
-			}
-			record({ op: 'setProp', id: node.id, name, value: wire })
+			record({ op: 'setProp', id: node.id, name, value: jsonOf(value) })
 		},
 
 		insertBefore: (parent, node, ref) => {
@@ -258,11 +311,8 @@ export const makeLiveHost = (emit: (frame: UnsequencedFrame) => void): LiveHost 
 		},
 
 		commit: () => {
-			if (buffer.length === 0) return
-			const ops = buffer
-			buffer = []
-			generation++
-			emit({ type: 'ops', ops })
+			mounts.commit()
+			flush()
 		},
 	}
 
@@ -313,19 +363,15 @@ export const makeLiveHost = (emit: (frame: UnsequencedFrame) => void): LiveHost 
 					ops.push({ op: 'setAttr', id: node.id, name, value: value ?? null })
 				}
 				for (const [name, value] of Object.entries(node.props)) {
-					let wire: Json = null
-					try {
-						wire = JSON.parse(JSON.stringify(value ?? null)) as Json
-					} catch {
-						wire = null
-					}
-					ops.push({ op: 'setProp', id: node.id, name, value: wire })
+					ops.push({ op: 'setProp', id: node.id, name, value: jsonOf(value) })
 				}
 				const events = wireOf(node)
 				if (events !== undefined) ops.push(events)
 				// Children replay in order, each appended after the one before.
 				ops.push({ op: 'insert', parent, id: node.id, before: null })
 				for (const child of node.children) walk(child, node.id)
+				// A body starts on its node once the node's subtree is in place.
+				ops.push(...mounts.mountOps(node))
 			}
 			for (const child of container.children) walk(child, container.id)
 			return ops
@@ -346,5 +392,32 @@ export const makeLiveHost = (emit: (frame: UnsequencedFrame) => void): LiveHost 
 			container.children = []
 		},
 		dispatchAt,
+		mounts,
+		htmlHost,
+		takeEarlyCommands: () => {
+			const taken = earlyCommands ?? []
+			earlyCommands = undefined
+			return taken
+		},
 	}
+}
+
+/** The wire is JSON-only: a value that does not serialize stays server-side
+ * and the client receives null. Html vocabulary props and command options are
+ * plain data, so this only guards against a vocabulary this host does not know. */
+const jsonOf = (value: unknown): Json => {
+	try {
+		return JSON.parse(JSON.stringify(value ?? null)) as Json
+	} catch {
+		return null
+	}
+}
+
+/** `Html.Host` members that return a value at once: a round trip cannot. */
+const refuse = (command: string): never => {
+	throw new Error(
+		`Html.Host.${command} returns a value at once, which a liveview client cannot answer ` +
+			`over the wire. Use a LiveMount that does the work in the browser and sends the result ` +
+			`(docs/liveview/client-hooks.md §6).`,
+	)
 }

@@ -14,6 +14,7 @@ import type { Component } from 'effect/ui'
 import * as Ui from 'effect/ui'
 import { Html } from 'effect/ui/html'
 
+import type { Registry } from '../LiveMount.ts'
 import {
 	makeLiveHost,
 	type LiveHost,
@@ -48,10 +49,19 @@ export interface SessionEvent {
 	readonly payload: unknown
 }
 
+/** A mount body's result, as the browser sent it. */
+export interface SessionResult {
+	readonly mid: number
+	readonly seq: number
+	readonly result: unknown
+}
+
 export interface Session {
 	readonly host: LiveHost
 	/** Edge-validates and dispatches one client event; restarts on root crash. */
 	readonly dispatch: (message: SessionEvent) => void
+	/** Routes a mount result to its instance, which decodes it. */
+	readonly result: (message: SessionResult) => void
 	/** Commit generation, for the SSR page's `__lv.gen` and Join matching. */
 	readonly generation: () => number
 	/** The current tree, for the serializer and the journal snapshot. */
@@ -90,6 +100,8 @@ export const makeSession = (options: {
 	readonly props: unknown
 	/** Mount-level services, such as `Renderer.slowPhases`. */
 	readonly layer?: Layer.Layer<never> | undefined
+	/** The mounts the component may use; a mount not listed is a defect. */
+	readonly mounts?: Registry | undefined
 }) =>
 	Effect.gen(function* () {
 		// Callbacks from the host and the crash check run outside any fiber;
@@ -110,7 +122,8 @@ export const makeSession = (options: {
 			firstFrameResolve = undefined
 			onFrame?.(frame)
 		}
-		const host = makeLiveHost((frame) => emit(frame))
+		const host = makeLiveHost((frame) => emit(frame), options.mounts)
+		const htmlHost = Layer.succeed(Html.Host, Html.Host.of(host.htmlHost))
 
 		// The restart budget: three crashes per sixty-second window, then fatal.
 		// Effect's RateLimiter owns the window; the limiter is per session, so
@@ -145,7 +158,7 @@ export const makeSession = (options: {
 					Effect.provide(
 						Layer.mergeAll(
 							Ui.Renderer.layer(host.host),
-							htmlHostStub,
+							htmlHost,
 							options.layer ?? Layer.empty,
 						),
 					),
@@ -216,6 +229,16 @@ export const makeSession = (options: {
 					restart()
 				}
 			},
+			result: (message: SessionResult) => {
+				const routing = host.mounts.result(message.mid, message.seq, message.result)
+				if (routing !== 'queued') {
+					runFork(
+						Effect.logWarning(
+							`dropped mount result ${message.mid}/${message.seq}: ${routing}`,
+						),
+					)
+				}
+			},
 			generation: () => host.generation(),
 			roots: () => host.roots,
 			eventsTable: () => host.eventsTable(),
@@ -234,24 +257,3 @@ export const makeSession = (options: {
 			close: Effect.suspend(() => Scope.close(currentScope, Exit.void)),
 		} satisfies Session
 	})
-
-/** Element-interaction commands the client performs; forwarded later. */
-const htmlHostStub = Layer.succeed(
-	Html.Host,
-	Html.Host.of({
-		focus: () => unforwarded('focus'),
-		blur: () => unforwarded('blur'),
-		scrollIntoView: () => unforwarded('scrollIntoView'),
-		measure: () => unforwarded('measure'),
-		select: () => unforwarded('select'),
-		requestSubmit: () => unforwarded('requestSubmit'),
-		showPicker: () => unforwarded('showPicker'),
-	}),
-)
-
-const unforwarded = (command: string): never => {
-	throw new Error(
-		`Html.Host.${command} is not forwarded over the LiveView wire in v0. ` +
-			`Avoid it in a LiveView component, or implement the forwarding op (docs/liveview/wire-protocol.md §2.2).`,
-	)
-}

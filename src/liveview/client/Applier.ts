@@ -5,9 +5,11 @@
  * the target node id. Handlers never exist client-side; the server resolves
  * them (innermost handler wins) and answers with the next op batch.
  */
-import type { Frame, Op, WireMessage } from '../Wire.ts'
+import type { Registry } from '../LiveMount.ts'
+import type { Command, Frame, Json, MountEntry, Op, WireMessage } from '../Wire.ts'
 import { NodeIds } from './NodeIds.ts'
 import { fieldState, noteKey, payloadOf, type PointerType } from './Payload.ts'
+import { isMountOp, Widgets } from './Widgets.ts'
 
 /** What the SSR page embeds: the generation the markup was rendered at, and
  * the handler table the markup cannot carry. */
@@ -21,6 +23,10 @@ interface PageBootstrap {
 	readonly events: ReadonlyArray<
 		readonly [id: number, preventDefault: Readonly<Record<string, boolean>>]
 	>
+	/** The live mount instances, started after adoption. */
+	readonly mounts?: ReadonlyArray<MountEntry> | undefined
+	/** Commands recorded before this page connected, run after adoption. */
+	readonly commands?: ReadonlyArray<Op> | undefined
 }
 
 declare global {
@@ -53,7 +59,7 @@ export class LiveClient {
 	/** Reconnect state: the last sequence applied, and whether to keep trying.
 	 * The server resumes from `seq`, so the client must not resend a hello with
 	 * a stale sequence or the replay would duplicate ops. */
-	private socket!: WebSocket
+	private socket: WebSocket | undefined
 	private lastSeq = 0
 	private stopped = false
 	private retries = 0
@@ -66,8 +72,18 @@ export class LiveClient {
 	private readonly pending = new Map<string, Array<unknown>>()
 	/** Whether the page's markup has been mapped to ids. */
 	private adopted = false
+	private readonly widgets: Widgets<globalThis.Node>
 
-	constructor(private readonly url: string) {}
+	constructor(
+		private readonly url: string,
+		mounts: Registry,
+	) {
+		this.widgets = new Widgets(
+			mounts,
+			(message) => this.send(JSON.stringify(message)),
+			(message, cause) => console.error(`liveview: ${message}`, cause ?? ''),
+		)
+	}
 
 	start(): void {
 		// A matched hello discards the buffered `ready`, so adopt from the page
@@ -122,6 +138,7 @@ export class LiveClient {
 			}
 		})
 		socket.addEventListener('close', () => {
+			this.widgets.disconnected()
 			if (!this.stopped) this.scheduleReconnect()
 		})
 	}
@@ -141,6 +158,7 @@ export class LiveClient {
 	/** A fresh tree: drop every id except the container, clear the container,
 	 * and rebuild from the ops that follow. */
 	private resetTree(): void {
+		this.widgets.stopAll()
 		const root = document.getElementById('app')
 		if (root !== null) root.replaceChildren()
 		this.nodes.clear()
@@ -152,6 +170,7 @@ export class LiveClient {
 
 	/** The session exceeded its restart budget; the socket closes next. */
 	private showDead(): void {
+		this.widgets.stopAll()
 		const root = document.getElementById('app')
 		if (root === null) return
 		root.replaceChildren()
@@ -198,6 +217,10 @@ export class LiveClient {
 			if (node instanceof Element) this.listen(id, node as HTMLElement, prevent)
 		}
 		this.adopted = true
+		for (const [mid, id, name, args, seq] of window.__lv?.mounts ?? []) {
+			this.applyOp({ op: 'mount', mid, id, name, args, seq })
+		}
+		this.apply(window.__lv?.commands ?? [])
 	}
 
 	/** Registers the client's own root element under the server's container id. */
@@ -212,6 +235,7 @@ export class LiveClient {
 	}
 
 	private applyOp(op: Op): void {
+		if (isMountOp(op)) return this.widgets.apply(op, (id) => this.nodes.node(id))
 		switch (op.op) {
 			case 'create': {
 				const node = document.createElement(op.tag)
@@ -265,7 +289,9 @@ export class LiveClient {
 				if (node !== undefined) {
 					// Same pruning rule as the server: drop the subtree from the id
 					// maps so no late event or patch touches a detached node.
-					for (const id of this.nodes.forget(node)) {
+					const forgotten = this.nodes.forget(node)
+					this.widgets.stopOn(forgotten)
+					for (const id of forgotten) {
 						this.preventDefault.delete(id)
 						this.listening.delete(id)
 						this.pending.delete(id + ':value')
@@ -281,6 +307,11 @@ export class LiveClient {
 				if (node instanceof Element) {
 					this.listen(op.id, node as HTMLElement, op.preventDefault)
 				}
+				break
+			}
+			case 'command': {
+				const node = this.nodes.node(op.id)
+				if (node instanceof HTMLElement) runCommand(node, op.name, op.options)
 				break
 			}
 		}
@@ -349,11 +380,15 @@ export class LiveClient {
 			payload,
 		}
 		if (!JSON_SAFE(message.payload)) return
-		const wire = JSON.stringify(message)
-		if (this.socket.readyState === WebSocket.OPEN) {
+		this.send(JSON.stringify(message))
+	}
+
+	private send(wire: string): void {
+		if (this.socket?.readyState === WebSocket.OPEN) {
 			this.socket.send(wire)
 		} else if (this.outbox.length < 64) {
-			// The page paints before the socket opens; the click still counts.
+			// The page paints before the socket opens, and a dropped socket
+			// reconnects; a click or a widget's result still counts.
 			this.outbox.push(wire)
 		}
 	}
@@ -403,6 +438,32 @@ export class LiveClient {
 		if (caret !== null) {
 			const end = String(field.value ?? '').length
 			field.setSelectionRange(Math.min(caret, end), Math.min(caret, end))
+		}
+	}
+}
+
+/** Performs an element command the server recorded (client-hooks.md §6), as
+ * Effect UI's browser host does. `options` is `null` when the call had none. */
+const runCommand = (element: HTMLElement, name: Command, options: Json): void => {
+	switch (name) {
+		case 'focus':
+			return element.focus((options ?? undefined) as FocusOptions | undefined)
+		case 'blur':
+			return element.blur()
+		case 'scrollIntoView':
+			return element.scrollIntoView(
+				(options ?? undefined) as ScrollIntoViewOptions | undefined,
+			)
+		case 'select': {
+			const field = element as HTMLInputElement
+			const range = options as { readonly start: number; readonly end?: number } | null
+			try {
+				if (range === null) field.select()
+				else field.setSelectionRange(range.start, range.end ?? range.start)
+			} catch {
+				// Thrown by a type without a selection, such as `email`.
+			}
+			return
 		}
 	}
 }

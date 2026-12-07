@@ -91,7 +91,7 @@ Required by the public interface:
 | `nextOf(node)`                                 | query                                                | server-local                    |
 | `elements`                                     | constant `["html"]`                                  | server + client                 |
 | `controlled`                                   | boot constant                                        | client                          |
-| `runsMounts`                                   | `false` in v0                                        | server                          |
+| `runsMounts`                                   | function form: op `mount`, run in the browser        | server + client                 |
 
 Optional:
 
@@ -109,28 +109,23 @@ Optional:
 | `viewTransition`                | do not provide in v0                                |
 | `hot`                           | `false`                                             |
 
-`runsMounts: false` is a deliberate acceptance: no `onMount`, no refs, no focus or scroll
-commands, no canvas, no file-input plumbing in v0. That is the largest fidelity limit in
-the design and it appears again in §12.
+Mounts run in the browser. A component's `onMount` takes a `LiveMount`, whose body the
+browser runs on the real element; the server sends it args and receives its results over
+the wire. The app passes one registry of mounts to the gateway and to its browser entry.
+See [client-hooks.md](client-hooks.md).
 
-### 2.2 Element commands: fail loudly, do not stub
+### 2.2 Element commands
 
-`src/liveview/server/Session.ts` provides `HtmlHost.of({ focus: () => {}, blur: () => {}, … })`.
-That makes `HtmlCommand.focus`, `scrollIntoView`, `measure`, `select`, `requestSubmit` and
-`showPicker` succeed and do nothing. A silent no-op is the failure this project is supposed
-to refuse: a focus trap or a scroll-into-view will "work" and the user will see nothing
-happen.
+The session's `Html.Host` records `focus`, `blur`, `scrollIntoView` and `select` as a
+`command` op, which the browser performs on the element. These report success to the
+component as soon as the server records them.
 
-Two honest options, and the choice is the coordinator's:
+`measure`, `requestSubmit` and `showPicker` return a value the server cannot wait for, so
+they throw a defect that names the call. Code that needs them runs in a `LiveMount` body.
 
-1. Omit the `HtmlHost` layer. A component that requires it then fails to mount with a
-   missing-service defect, which is visible and attributable.
-2. Forward the commands as ops (`{ op: "focus", id }`, `{ op: "scroll", id, top, left }`,
-   and a `measure` request/response pair), which is real LiveView work and belongs after
-   v0.
-
-A third option — a stub that logs in dev — is a middle ground, but only acceptable if the
-log is loud and names the command and the component path. Do not ship the silent version.
+A command recorded before any browser is connected (one issued from `init`) waits for the
+first page, in `__lv.commands`, or for the first Join, after its snapshot. See
+[client-hooks.md §6](client-hooks.md).
 
 ## 3. Node identity
 
@@ -785,9 +780,9 @@ Stop and report rather than work around, when any of these is true:
 4. **`preventDefault`.** More than five event sites in the demo app need synchronous
    `preventDefault` on a function handler. That is the case the design cannot serve; the
    fix is an upstream `EventOptions`/`Schema` change, and the spike waits for it.
-5. **Mounts.** The demo needs `onMount`, refs, `HtmlCommand.focus`, canvas, drag and drop,
-   or file upload. `runsMounts: false` cannot serve those, and a fake node for mounts is a
-   parallel path, not a fix. Decide explicitly: drop the feature from the demo, or stop.
+5. **Mounts.** Answered by `LiveMount` (§2.1, client-hooks.md): a mount body runs in the
+   browser. It still applies to a mount whose args or results cannot cross as JSON, and to
+   an element command that returns a value (`measure`).
 6. **The seam leaks.** Implementing the public `Renderer.Host` requires importing
    `internal/kernel.ts`, `#dev`, or patching `bridge()`. That is a wall; report it, do not
    reach through.

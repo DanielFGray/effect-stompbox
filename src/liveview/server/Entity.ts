@@ -30,6 +30,7 @@ import * as Sharding from 'effect/cluster/Sharding'
 import * as ShardingConfig from 'effect/cluster/ShardingConfig'
 import { Rpc } from 'effect/rpc'
 
+import type { Registry } from '../LiveMount.ts'
 import type { Frame } from '../Wire.ts'
 import { serializeChildren } from './Serialize.ts'
 import { type LiveComponent, makeSession, type UnsequencedFrame } from './Session.ts'
@@ -86,6 +87,13 @@ export const LiveView = Entity.make('LiveView', [
 			payload: Schema.Unknown,
 		},
 	}),
+	Rpc.make('Result', {
+		payload: {
+			mid: Schema.Int,
+			seq: Schema.Int,
+			result: Schema.Unknown,
+		},
+	}),
 	Rpc.make('Paint', {
 		payload: {},
 		success: Schema.Struct({
@@ -96,6 +104,12 @@ export const LiveView = Entity.make('LiveView', [
 			events: Schema.Array(
 				Schema.Tuple([Schema.Int, Schema.Record(Schema.String, Schema.Boolean)]),
 			),
+			/** `[mid, node id, name, args, seq]` for the page's `__lv.mounts`. */
+			mounts: Schema.Array(
+				Schema.Tuple([Schema.Int, Schema.Int, Schema.String, Schema.Unknown, Schema.Int]),
+			),
+			/** Commands recorded before any connection, for `__lv.commands`. */
+			commands: Schema.Array(Schema.Unknown),
 		}),
 	}),
 ])
@@ -125,6 +139,7 @@ export class LiveViewClient extends Context.Service<LiveViewClient>()(
 					return {
 						join: client.Join,
 						event: client.Event,
+						result: client.Result,
 						paint: client.Paint({}),
 					}
 				},
@@ -155,6 +170,8 @@ export const liveviewLayer = (options: {
 	 * whose root takes `me` passes `(user) => ({ me: user })`.
 	 */
 	readonly identify?: ((user: string) => unknown) | undefined
+	/** The mounts the component may use; see makeSession. */
+	readonly mounts?: Registry | undefined
 }) => {
 	const idleTime = options.entityMaxIdleTime ?? Duration.minutes(2)
 	// The cluster stack built first, so its services exist before Sharding
@@ -176,6 +193,7 @@ export const liveviewLayer = (options: {
 				component: options.component,
 				props: options.props,
 				layer: options.layer,
+				mounts: options.mounts,
 			})
 			yield* Effect.addFinalizer(() => session.close)
 
@@ -241,6 +259,11 @@ export const liveviewLayer = (options: {
 									number({ type: 'ops', ops: snapshot }) as Frame,
 								)
 							}
+							// Commands from before any connection, when no Paint took them.
+							const early = session.host.takeEarlyCommands()
+							if (early.length > 0) {
+								Queue.offerUnsafe(mailbox, number({ type: 'ops', ops: early }) as Frame)
+							}
 							live = mailbox
 							yield* replier.succeed(request, Stream.fromQueue(mailbox))
 							// Identity lands after the queue is live, so the props commit
@@ -268,6 +291,8 @@ export const liveviewLayer = (options: {
 								gen: session.generation(),
 								html: serializeChildren(session.roots()),
 								events: session.eventsTable(),
+								mounts: session.host.mounts.entries(),
+								commands: session.host.takeEarlyCommands(),
 							})
 						} else if (request.tag === 'Event') {
 							const { target, event, payload } = request.payload as {
@@ -276,6 +301,14 @@ export const liveviewLayer = (options: {
 								payload: unknown
 							}
 							session.dispatch({ target, event, payload })
+							yield* replier.succeed(request, void 0)
+						} else if (request.tag === 'Result') {
+							const { mid, seq, result } = request.payload as {
+								mid: number
+								seq: number
+								result: unknown
+							}
+							session.result({ mid, seq, result })
 							yield* replier.succeed(request, void 0)
 						}
 					}

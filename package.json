@@ -60,6 +60,16 @@
 			"types": "./dist/liveview/index.d.ts",
 			"default": "./dist/liveview/index.js"
 		},
+		"./liveview/client": {
+			"stompbox-source": "./src/liveview/client/index.ts",
+			"types": "./dist/liveview/client/index.d.ts",
+			"default": "./dist/liveview/client/index.js"
+		},
+		"./liveview/mount": {
+			"stompbox-source": "./src/liveview/mount.ts",
+			"types": "./dist/liveview/mount.d.ts",
+			"default": "./dist/liveview/mount.js"
+		},
 		"./mail": {
 			"stompbox-source": "./src/mail/index.ts",
 			"types": "./dist/mail/index.d.ts",

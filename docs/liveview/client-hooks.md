@@ -69,18 +69,18 @@ one's `mount`, and must not stop it.
 
 New ops, server to client:
 
-| Op | Fields | Meaning |
-| --- | --- | --- |
-| `mount` | `mid`, `id`, `name`, `args`, `seq` | Start the named body on node `id`; number its results from `seq + 1` |
-| `mountArgs` | `mid`, `ack`, `args` | A render changed the args; `ack` is the last result the server applied (§5) |
-| `mountAck` | `mid`, `ack` | The server applied results up to `ack` and the args did not change |
-| `unmount` | `mid` | The instance ended; close the body's Scope |
-| `command` | `id`, `name`, `options` | Run an element command (§6) |
+| Op          | Fields                             | Meaning                                                                     |
+| ----------- | ---------------------------------- | --------------------------------------------------------------------------- |
+| `mount`     | `mid`, `id`, `name`, `args`, `seq` | Start the named body on node `id`; number its results from `seq + 1`        |
+| `mountArgs` | `mid`, `ack`, `args`               | A render changed the args; `ack` is the last result the server applied (§5) |
+| `mountAck`  | `mid`, `ack`                       | The server applied results up to `ack` and the args did not change          |
+| `unmount`   | `mid`                              | The instance ended; close the body's Scope                                  |
+| `command`   | `id`, `name`, `options`            | Run an element command (§6)                                                 |
 
 New message, client to server:
 
-| Message | Fields | Meaning |
-| --- | --- | --- |
+| Message       | Fields                 | Meaning                    |
+| ------------- | ---------------------- | -------------------------- |
 | `mountResult` | `mid`, `seq`, `result` | The body produced a result |
 
 `args` and `result` travel encoded through their Schema's JSON codec (`Schema.toCodecJson`)
@@ -99,9 +99,9 @@ A `mountResult` reaches the session as a `Result` RPC. A result for an instance 
 live, or one that fails to decode, is logged and dropped, as an event payload is; it still
 counts as applied, so the client stops waiting for it.
 
-At each `commit`, for every live instance, the host records `mountArgs` when `Mount.sameArgs`
-says the args changed since it last sent them, or `mountAck` when only the applied count
-moved.
+At each `commit`, for every live instance, the host records `mountArgs` when the args
+Schema's equivalence says the args changed since it last sent them (the test Effect UI uses,
+whose `Mount.sameArgs` is not published), or `mountAck` when only the applied count moved.
 
 Effect UI calls `host.commit()` before the callbacks that start mounts (`internal/kernel.ts`:
 the committed queue runs after `host.commit`), so a `mount` op is recorded after its frame

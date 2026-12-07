@@ -3,8 +3,8 @@ import { Effect, Layer, Option, Queue, Schema } from 'effect'
 import * as FetchHttpClient from 'effect/http/FetchHttpClient'
 import * as HttpClient from 'effect/http/HttpClient'
 import * as Socket from 'effect/socket/Socket'
-import { UiSchema } from 'effect/ui'
-import { Html } from 'effect/ui/html'
+import { Component, UiSchema } from 'effect/ui'
+import { Html, HtmlCommand } from 'effect/ui/html'
 
 import { FrameSchema } from '../../src/liveview/server/Entity.ts'
 import { Gateway } from '../../src/liveview/server/Gateway.ts'
@@ -126,6 +126,53 @@ layer(
 	)
 })
 
+// A field focused from `init`: the command is recorded before any browser
+// is connected, so it must wait for the first page or the first Join.
+const Search = Html.ref('Search.field', 'input')
+const AutoFocusMessage = UiSchema.TaggedEnum({ ChangedQuery: { value: Schema.String } })
+const AutoFocus = Html.component({
+	name: 'AutoFocus',
+	model: Schema.Struct({ query: Schema.String }),
+	message: AutoFocusMessage,
+}).make({
+	init: ($) => $.set({ query: '' }).run(HtmlCommand.focus(Search, () => Component.noop)),
+	update: { ChangedQuery: ($, { value }) => $.evolve({ query: value }) },
+	view: (h, model) => h.div.children(h.input.ref(Search).value(model.query)),
+})
+
+const focusOp = expect.objectContaining({ op: 'command', name: 'focus' })
+
+layer(
+	Layer.mergeAll(
+		Gateway.layer({ port: 0, component: AutoFocus, props: {}, title: 'focus test' }),
+		FetchHttpClient.layer,
+		Socket.layerWebSocketConstructorGlobal,
+	),
+	{ excludeTestServices: true },
+)('Gateway element commands', (it) => {
+	it.effect('puts a focus from init in the page, and not in the frames after', () =>
+		Effect.gen(function* () {
+			const { state } = yield* fetchPage('')
+			expect(state.commands).toEqual([focusOp])
+			const live = yield* connect(state.session)
+			yield* live.send({ type: 'hello', gen: state.gen, seq: 0 })
+			// The page ran the focus, so the connection carries nothing.
+			const quiet = yield* live.next.pipe(Effect.timeout('300 millis'), Effect.option)
+			assert.isTrue(Option.isNone(quiet))
+		}).pipe(Effect.scoped),
+	)
+
+	it.effect('sends a focus from init after the snapshot when no page was served', () =>
+		Effect.gen(function* () {
+			const live = yield* connect(crypto.randomUUID())
+			yield* live.send({ type: 'hello', gen: 0, seq: 0 })
+			expect(yield* live.next).toMatchObject({ type: 'reset' })
+			expect(yield* live.next).toMatchObject({ type: 'ops' })
+			expect(yield* live.next).toMatchObject({ type: 'ops', ops: [focusOp] })
+		}).pipe(Effect.scoped),
+	)
+})
+
 layer(FetchHttpClient.layer, { excludeTestServices: true })('Gateway lifetime', (it) => {
 	it.effect('stops serving when its layer closes', () =>
 		Effect.gen(function* () {
@@ -144,12 +191,13 @@ const PageState = Schema.Struct({
 		Schema.Tuple([Schema.Int, Schema.Record(Schema.String, Schema.Boolean)]),
 	),
 	user: Schema.optionalKey(Schema.String),
+	commands: Schema.Array(Schema.Unknown),
 })
 
 const decodePageState = Schema.decodeUnknownEffect(Schema.fromJsonString(PageState))
 
-/** GETs the SSR page and reads its state and the fixture's two buttons. */
-const openPage = (query: string) =>
+/** GETs the SSR page and reads its state. */
+const fetchPage = (query: string) =>
 	Effect.gen(function* () {
 		const { url } = yield* Gateway
 		const html = yield* HttpClient.get(new URL(`/${query}`, url)).pipe(
@@ -158,6 +206,13 @@ const openPage = (query: string) =>
 		const state = yield* Effect.fromOption(
 			Option.fromNullishOr(/window\.__lv = (.*?)<\/script>/.exec(html)?.[1]),
 		).pipe(Effect.flatMap(decodePageState))
+		return { html, state }
+	})
+
+/** GETs the counter page and reads its state and the fixture's two buttons. */
+const openPage = (query: string) =>
+	Effect.gen(function* () {
+		const { html, state } = yield* fetchPage(query)
 		const button = (label: string) =>
 			Option.fromNullishOr(
 				new RegExp(`<button data-lv="(\\d+)"[^>]*><!--lv:\\d+-->${label}<`).exec(

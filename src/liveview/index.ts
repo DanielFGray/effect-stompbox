@@ -4,6 +4,7 @@ export {
 	makeSession,
 	type Session,
 	type SessionEvent,
+	type SessionResult,
 	type UnsequencedFrame,
 } from './server/Session.ts'
 export { type Frame, type Op, WireMessage } from './Wire.ts'

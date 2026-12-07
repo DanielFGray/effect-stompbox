@@ -11,6 +11,11 @@
  * Ops mirror the subset of `Renderer.Host` methods the kernel calls during a
  * flush. The kernel drains ops at the host's `commit` hook, so one frame
  * carries one batch of Host operations.
+ *
+ * Mount ops start, feed and stop a `LiveMount` body in the browser; its
+ * results come back as `mountResult`. `seq` on a result and `ack` on
+ * `mountArgs`/`mountAck` keep args rendered from an older result from
+ * overwriting newer input. See docs/liveview/client-hooks.md.
  */
 
 import { Schema } from 'effect'
@@ -59,6 +64,48 @@ export type Op =
 			 * whether the client must preventDefault before forwarding. */
 			readonly preventDefault: Readonly<Record<string, boolean>>
 	  }
+	/** Start the named mount body on node `id`; it numbers its results from
+	 * `seq + 1`. `mid` names this mount instance in every later op. */
+	| {
+			readonly op: 'mount'
+			readonly mid: number
+			readonly id: number
+			readonly name: string
+			/** Encoded through the mount's args Schema. */
+			readonly args: Json
+			readonly seq: number
+	  }
+	/** A render changed the instance's args; `ack` is the last result the
+	 * server had applied when it rendered them. */
+	| {
+			readonly op: 'mountArgs'
+			readonly mid: number
+			readonly ack: number
+			readonly args: Json
+	  }
+	/** The server applied results up to `ack` and the args did not change. */
+	| { readonly op: 'mountAck'; readonly mid: number; readonly ack: number }
+	| { readonly op: 'unmount'; readonly mid: number }
+	/** An element command whose call returns nothing. */
+	| {
+			readonly op: 'command'
+			readonly id: number
+			readonly name: Command
+			readonly options: Json
+	  }
+
+/** The `Html.Host` members a remote client can perform: they return nothing. */
+export type Command = 'focus' | 'blur' | 'scrollIntoView' | 'select'
+
+/** `[mid, node id, name, encoded args, seq]`: a live mount instance, as the
+ * SSR page lists it for the client to start after adoption. */
+export type MountEntry = readonly [
+	mid: number,
+	id: number,
+	name: string,
+	args: Json,
+	seq: number,
+]
 
 export type Frame =
 	| {
@@ -130,6 +177,15 @@ export const WireMessage = Schema.Union([
 		event: Schema.String,
 		/** Decoded per event family at the dispatch edge. */
 		payload: Schema.Unknown,
+	}),
+	Schema.Struct({
+		type: Schema.Literal('mountResult'),
+		/** The mount instance, as its `mount` op named it. */
+		mid: Schema.Int,
+		/** Counts the instance's results; see docs/liveview/client-hooks.md §5. */
+		seq: Schema.Int,
+		/** Decoded with the mount's result Schema by the session. */
+		result: Schema.Unknown,
 	}),
 ])
 export type WireMessage = typeof WireMessage.Type

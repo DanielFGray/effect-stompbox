@@ -33,6 +33,7 @@ import {
 	Stream,
 } from 'effect'
 
+import type { Registry } from '../LiveMount.ts'
 import { WireMessage } from '../Wire.ts'
 import { LiveViewClient, liveviewLayer, type LiveViewHandle } from './Entity.ts'
 import type { LiveComponent } from './Session.ts'
@@ -67,6 +68,17 @@ export interface GatewayOptions {
 	readonly route?:
 		| ((request: Request) => Response | Promise<Response> | undefined)
 		| undefined
+	/**
+	 * The mounts the component may use. The browser runs their bodies, so an
+	 * app that passes `mounts` also passes `client`.
+	 */
+	readonly mounts?: Registry | undefined
+	/**
+	 * The path of the app's browser entry, bundled in place of the default one.
+	 * It calls `start({ mounts })` from `@danielfgray/stompbox/liveview/client`
+	 * with the same registry the server gets, so the browser has the bodies.
+	 */
+	readonly client?: string | undefined
 	/** Presence by connection: `join` on hello, `leave` on close. */
 	readonly presence?:
 		| {
@@ -102,6 +114,7 @@ export class Gateway extends Context.Service<Gateway, { readonly url: URL }>()(
 					identify: options.identify,
 					entityMaxIdleTime: options.entityMaxIdleTime,
 					layer: options.layer,
+					mounts: options.mounts,
 				}),
 			),
 		)
@@ -120,7 +133,11 @@ const serve = (options: GatewayOptions) =>
 		// failure point on the hot path.
 		const build = yield* Effect.tryPromise({
 			try: () =>
-				Bun.build({ entrypoints: [clientEntry], target: 'browser', format: 'esm' }),
+				Bun.build({
+					entrypoints: [options.client ?? clientEntry],
+					target: 'browser',
+					format: 'esm',
+				}),
 			catch: (cause) => new ClientBundleFailed({ cause }),
 		})
 		const clientBundle = yield* Effect.fromOption(
@@ -191,6 +208,8 @@ const serve = (options: GatewayOptions) =>
 					root: painted.root,
 					gen: painted.gen,
 					events: painted.events,
+					mounts: painted.mounts,
+					commands: painted.commands,
 					user,
 				}).replaceAll('<', '\\u003c')
 				return `<!doctype html>
@@ -215,6 +234,20 @@ const serve = (options: GatewayOptions) =>
 						if (connections.has(socket)) return
 						if (hello.user !== undefined) joined(socket, hello.user)
 						connect(socket, hello)
+					},
+					mountResult: (message) => {
+						const handle = connections.get(socket)
+						// A result belongs to a widget a joined session started.
+						if (handle === undefined) return
+						runFork(
+							handle
+								.result({ mid: message.mid, seq: message.seq, result: message.result })
+								.pipe(
+									Effect.catchCause((cause) =>
+										Effect.logError('mount result forward failed', cause),
+									),
+								),
+						)
 					},
 					event: (event) => {
 						const handle = connections.get(socket)
