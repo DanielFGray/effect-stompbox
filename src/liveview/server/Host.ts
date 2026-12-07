@@ -303,7 +303,7 @@ export const makeLiveHost = (emit: (frame: UnsequencedFrame) => void): LiveHost 
 							eventOptions: node.wireEvents.eventOptions,
 							preventDefault: node.wireEvents.preventDefault,
 						}
-			const walk = (node: LiveNode, parent: number, before: number | null): void => {
+			const walk = (node: LiveNode, parent: number): void => {
 				if (node.tag !== undefined) {
 					ops.push({ op: 'create', id: node.id, tag: node.tag })
 				} else {
@@ -323,20 +323,11 @@ export const makeLiveHost = (emit: (frame: UnsequencedFrame) => void): LiveHost 
 				}
 				const events = wireOf(node)
 				if (events !== undefined) ops.push(events)
-				ops.push({ op: 'insert', parent, id: node.id, before })
-				let previous: number | null = null
-				for (const child of node.children) {
-					walk(child, node.id, previous)
-					previous = child.id
-				}
+				// Children replay in order, each appended after the one before.
+				ops.push({ op: 'insert', parent, id: node.id, before: null })
+				for (const child of node.children) walk(child, node.id)
 			}
-			// The container's children insert into the container; `before` chains
-			// each child after its previous sibling.
-			let previous: number | null = null
-			for (const child of container.children) {
-				walk(child, container.id, previous)
-				previous = child.id
-			}
+			for (const child of container.children) walk(child, container.id)
 			return ops
 		},
 		eventsTable: () => {
