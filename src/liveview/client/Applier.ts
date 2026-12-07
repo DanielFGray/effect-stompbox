@@ -6,6 +6,7 @@
  * them (innermost handler wins) and answers with the next op batch.
  */
 import type { Frame, Op, WireMessage } from '../Wire.ts'
+import { NodeIds } from './NodeIds.ts'
 import { fieldState, noteKey, payloadOf, type PointerType } from './Payload.ts'
 
 /** What the SSR page embeds: the generation the markup was rendered at, and
@@ -38,11 +39,11 @@ const JSON_SAFE = (value: unknown): boolean => {
 }
 
 export class LiveClient {
-	private nodes = new Map<number, globalThis.Node>()
+	private readonly nodes = new NodeIds<globalThis.Node>()
 	private readonly preventDefault = new Map<number, Readonly<Record<string, boolean>>>()
-	/** One listener per (node, event name): repeated `events` ops must not
+	/** The event names each node listens for: repeated `events` ops must not
 	 * stack duplicates, or a browser sends one message per repeat. */
-	private readonly listening = new Set<string>()
+	private readonly listening = new Map<number, Set<string>>()
 	/** Local echo (spec 6.4). While an edit is unacknowledged, a server write of a
 	 * value the user already typed must not be applied: at any RTT above a few
 	 * milliseconds it rewinds the field and loses keystrokes. `?echo=0` turns it
@@ -143,7 +144,7 @@ export class LiveClient {
 		const root = document.getElementById('app')
 		if (root !== null) root.replaceChildren()
 		this.nodes.clear()
-		if (root !== null) this.nodes.set(this.containerId, root)
+		if (root !== null) this.nodes.bind(this.containerId, root)
 		this.preventDefault.clear()
 		this.listening.clear()
 		this.pending.clear()
@@ -168,7 +169,7 @@ export class LiveClient {
 		this.adoptRoot(root)
 		for (const element of document.querySelectorAll<HTMLElement>('[data-lv]')) {
 			const id = Number(element.dataset.lv)
-			if (!Number.isNaN(id)) this.nodes.set(id, element)
+			if (!Number.isNaN(id)) this.nodes.bind(id, element)
 		}
 		const container = document.getElementById('app') ?? document.body
 		const walker = document.createTreeWalker(container, NodeFilter.SHOW_COMMENT)
@@ -188,12 +189,12 @@ export class LiveClient {
 							document.createTextNode(''),
 							marker.nextSibling,
 						)
-			if (text !== undefined && text !== null) this.nodes.set(id, text)
+			if (text !== undefined && text !== null) this.nodes.bind(id, text)
 			marker.remove()
 		}
 		for (const [id, prevent] of window.__lv?.events ?? []) {
 			this.preventDefault.set(id, prevent)
-			const node = this.nodes.get(id)
+			const node = this.nodes.node(id)
 			if (node instanceof Element) this.listen(id, node as HTMLElement, prevent)
 		}
 		this.adopted = true
@@ -203,7 +204,7 @@ export class LiveClient {
 	private adoptRoot(id: number): void {
 		this.containerId = id
 		const root = document.getElementById('app')
-		if (root !== null) this.nodes.set(id, root)
+		if (root !== null) this.nodes.bind(id, root)
 	}
 
 	private apply(ops: ReadonlyArray<Op>): void {
@@ -215,22 +216,22 @@ export class LiveClient {
 			case 'create': {
 				const node = document.createElement(op.tag)
 				node.dataset.lv = String(op.id)
-				this.nodes.set(op.id, node)
+				this.nodes.bind(op.id, node)
 				break
 			}
 			case 'createText': {
-				this.nodes.set(op.id, document.createTextNode(op.text))
+				this.nodes.bind(op.id, document.createTextNode(op.text))
 				break
 			}
 			case 'setText': {
-				const node = this.nodes.get(op.id)
+				const node = this.nodes.node(op.id)
 				if (node !== undefined && node.nodeType === Node.TEXT_NODE) {
 					node.textContent = op.text
 				}
 				break
 			}
 			case 'setAttr': {
-				const node = this.nodes.get(op.id)
+				const node = this.nodes.node(op.id)
 				if (node instanceof Element) {
 					if (op.value === null) node.removeAttribute(op.name)
 					else node.setAttribute(op.name, op.value)
@@ -238,7 +239,7 @@ export class LiveClient {
 				break
 			}
 			case 'setProp': {
-				const node = this.nodes.get(op.id)
+				const node = this.nodes.node(op.id)
 				if (node === undefined || !JSON_SAFE(op.value)) break
 				if (
 					this.echo &&
@@ -251,34 +252,22 @@ export class LiveClient {
 				break
 			}
 			case 'insert': {
-				const parent = this.nodes.get(op.parent)
-				const node = this.nodes.get(op.id)
-				const before = op.before === null ? null : this.nodes.get(op.before)
+				const parent = this.nodes.node(op.parent)
+				const node = this.nodes.node(op.id)
+				const before = op.before === null ? null : this.nodes.node(op.before)
 				if (parent !== undefined && node !== undefined) {
 					parent.insertBefore(node, before ?? null)
 				}
 				break
 			}
 			case 'remove': {
-				const node = this.nodes.get(op.id)
+				const node = this.nodes.node(op.id)
 				if (node !== undefined) {
 					// Same pruning rule as the server: drop the subtree from the id
 					// maps so no late event or patch touches a detached node.
-					const detached: Array<number> = []
-					const collect = (id: number): void => {
-						detached.push(id)
-						const owned = this.nodes.get(id)
-						if (owned !== undefined) {
-							for (const child of owned.childNodes) {
-								const childId = (child as HTMLElement).dataset?.lvId
-								if (childId !== undefined) collect(Number(childId))
-							}
-						}
-					}
-					collect(op.id)
-					for (const id of detached) {
-						this.nodes.delete(id)
+					for (const id of this.nodes.forget(node)) {
 						this.preventDefault.delete(id)
+						this.listening.delete(id)
 						this.pending.delete(id + ':value')
 						this.pending.delete(id + ':checked')
 					}
@@ -287,7 +276,7 @@ export class LiveClient {
 				break
 			}
 			case 'events': {
-				const node = this.nodes.get(op.id)
+				const node = this.nodes.node(op.id)
 				this.preventDefault.set(op.id, op.preventDefault)
 				if (node instanceof Element) {
 					this.listen(op.id, node as HTMLElement, op.preventDefault)
@@ -298,16 +287,17 @@ export class LiveClient {
 	}
 
 	/** Attaches one listener per (node, event name). Called for the events op and
-	 * for adoption; the `listening` set makes a repeat a no-op. */
+	 * for adoption; `listening` makes a repeat a no-op. */
 	private listen(
 		id: number,
 		node: HTMLElement,
 		prevent: Readonly<Record<string, boolean>>,
 	): void {
+		const names = this.listening.get(id) ?? new Set<string>()
+		this.listening.set(id, names)
 		for (const name of Object.keys(prevent)) {
-			const key = `${id}:${name}`
-			if (this.listening.has(key)) continue
-			this.listening.add(key)
+			if (names.has(name)) continue
+			names.add(name)
 			node.addEventListener(name, (event) => {
 				if (name === 'keydown' || name === 'keyup') noteKey(event)
 				if (name === 'pointerdown') {
