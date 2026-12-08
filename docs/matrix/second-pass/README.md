@@ -153,3 +153,17 @@ items would move that line.
   migrates with graphile-migrate. The search work amends ADR 0007 for
   function-only SQL (ts-bb78f9). Auth needs the same answer for SQL that owns
   tables.
+
+## Decisions (2026-12-07)
+
+The user decided these with the question tool. Epic ep-16f643 tracks the work.
+
+- **Split by kind.** Security and infrastructure code has one copy in
+  stompbox: sessions, rate limit, `/healthz` and the dependency wait, the
+  in-process API, mail and worker. The template imports it and shows only the
+  wiring. Patterns that change per app, such as tracing setup and feature
+  layout, stay template copies.
+- **Frontend.** `/http/client` gets framework-neutral helpers only:
+  `fieldIssues` and an SSE event stream.
+- **Framework.** Decide after adoption (ts-8b1ccc).
+- **SQL that owns tables.** Open (ts-dfb4b0).
