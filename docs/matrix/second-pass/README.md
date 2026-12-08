@@ -167,3 +167,7 @@ The user decided these with the question tool. Epic ep-16f643 tracks the work.
   `fieldIssues` and an SSE event stream.
 - **Framework.** Decide after adoption (ts-8b1ccc).
 - **SQL that owns tables.** Open (ts-dfb4b0).
+
+Later the same day the user put the module moves on hold. The open question
+is whether shared infrastructure ships as a package or as code each app owns,
+with a sync tool that merges updates into local edits (ts-e04811).
