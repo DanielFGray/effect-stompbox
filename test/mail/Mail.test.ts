@@ -21,13 +21,19 @@ const verify = mailKind('verify.mjml', {
 	token: Schema.String,
 })
 const notice = mailKind('notice.mjml', { what: Schema.String }, { notice: true })
-const kinds = [verify, notice]
+const digest = mailKind('digest.mjml', {
+	rows: Schema.Array(Schema.Struct({ from: Schema.String, body: Schema.String })),
+})
+const kinds = [verify, notice, digest]
 
 const templates = {
 	'verify.mjml': mjmlPage(
 		'Hi from [[projectName]]: [[token]] [[verifyLink]] [[legalText]]',
 	),
 	'notice.mjml': mjmlPage('Notice: [[what]]'),
+	'digest.mjml': mjmlPage(
+		'<% rows.forEach((row) => { %><p>[[row.from]] wrote [[row.body]]</p><% }) %>',
+	),
 }
 const brand = { projectName: 'Stomp', legalText: 'Legal & co' }
 
@@ -66,6 +72,42 @@ suite('EmailDelivery', () => {
 			expect(message?.html).toContain('https://example.invalid/verify#token=abc')
 			expect(message?.text).toContain('Hi from Stomp: abc')
 			expect(message?.text).not.toContain('<')
+		}).pipe(
+			Effect.provide(
+				Layer.provideMerge(
+					deliveryWith({}),
+					Layer.mergeAll(Mailer.layerCapture, Limiter, BunServices.layer).pipe(
+						Layer.provideMerge(MailCapture.layer),
+					),
+				),
+			),
+		),
+	)
+
+	it.live('walks a list variable and passes the headers to the mailer', () =>
+		Effect.gen(function* () {
+			const capture = yield* MailCapture
+			const delivery = yield* EmailDelivery
+			yield* delivery.send({
+				options: {
+					to: 'player@example.invalid',
+					subject: 'Digest',
+					headers: { 'List-Unsubscribe': '<https://example.invalid/unsubscribe>' },
+				},
+				template: 'digest.mjml',
+				variables: {
+					rows: [
+						{ from: 'Ann', body: 'first <b>' },
+						{ from: 'Bo', body: 'second' },
+					],
+				},
+			})
+			const [message] = yield* capture.sent
+			expect(message?.headers).toEqual({
+				'List-Unsubscribe': '<https://example.invalid/unsubscribe>',
+			})
+			expect(message?.html).toContain('Ann wrote first &lt;b&gt;')
+			expect(message?.text).toContain('Bo wrote second')
 		}).pipe(
 			Effect.provide(
 				Layer.provideMerge(
@@ -134,6 +176,16 @@ suite('EmailDelivery', () => {
 			},
 		},
 		'mj-bogus',
+	)
+	failing(
+		'fails the layer when a template reads a field its list rows do not hold',
+		{
+			templates: {
+				...templates,
+				'digest.mjml': mjmlPage('<% rows.forEach((row) => { %>[[row.sender]]<% }) %>'),
+			},
+		},
+		'does not declare',
 	)
 	failing(
 		'fails the layer when a template reads a variable its kind does not declare',

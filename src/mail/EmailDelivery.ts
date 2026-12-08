@@ -11,6 +11,7 @@ import {
 	Path,
 	Record,
 	Schema,
+	SchemaAST,
 } from 'effect'
 import { RateLimiter, type RateLimiterError } from 'effect/persistence/RateLimiter'
 import { convert } from 'html-to-text'
@@ -18,18 +19,28 @@ import template from 'lodash.template'
 
 import { type MailDeliveryError, Mailer, MailMessage } from './Mailer.ts'
 
-/** What a template variable can hold: text, or a value that prints as text. */
-export const MailValue = Schema.Union([
+const MailScalar = Schema.Union([
 	Schema.String,
 	Schema.Finite,
 	Schema.Boolean,
 	Schema.Null,
+])
+
+/**
+ * What a template variable can hold: text, a value that prints as text, or a list of rows of
+ * those, such as an invoice's lines, which the template walks with `<% rows.forEach(...) %>`.
+ */
+export const MailValue = Schema.Union([
+	MailScalar,
+	Schema.Array(Schema.Record(Schema.String, MailScalar)),
 ])
 export type MailValue = typeof MailValue.Type
 
 const MailOptions = Schema.Struct({
 	to: Schema.Union([Schema.NonEmptyString, Schema.NonEmptyArray(Schema.NonEmptyString)]),
 	subject: Schema.String,
+	/** Extra headers, such as List-Unsubscribe. */
+	headers: Schema.optional(Schema.Record(Schema.String, Schema.String)),
 })
 
 /** The payload of a `send_email` job, as `EmailDelivery.send` takes it. */
@@ -48,7 +59,8 @@ export type MailJob = typeof MailJob.Type
  */
 export interface MailKind {
 	readonly template: string
-	readonly variables: ReadonlyArray<string>
+	/** A value for each variable of the template, for the check that it compiles at start. */
+	readonly sample: { readonly [name: string]: MailValue }
 	readonly notice: boolean
 	readonly schema: Schema.Decoder<MailJob>
 }
@@ -68,7 +80,7 @@ export const mailKind = <
 ) =>
 	({
 		template,
-		variables: Object.keys(variables),
+		sample: Record.map(variables, (codec, name) => sampleOf(codec, name)),
 		notice: options?.notice ?? false,
 		schema: Schema.Struct({
 			options: MailOptions,
@@ -76,6 +88,33 @@ export const mailKind = <
 			variables: Schema.Struct(variables),
 		}),
 	}) satisfies MailKind
+
+/**
+ * A stand-in value for a variable. A list gets one row. When the row's fields are declared, the
+ * row holds `sample <field>` for each and throws on any other name, so a template that reads a
+ * field its rows do not hold fails at start, as one that reads an undeclared variable does.
+ */
+const sampleOf = (codec: Schema.Top, name: string): MailValue => {
+	const ast = SchemaAST.toType(codec.ast)
+	if (!SchemaAST.isArrays(ast)) return `sample ${name}`
+	const item = ast.rest[0] && SchemaAST.toType(ast.rest[0])
+	const fields =
+		item && SchemaAST.isObjects(item) && item.propertySignatures.length > 0
+			? new Set(item.propertySignatures.map((signature) => String(signature.name)))
+			: undefined
+	const row = new Proxy(
+		{},
+		{
+			get: (_, field) => {
+				if (typeof field !== 'string') return undefined
+				if (fields && !fields.has(field))
+					throw new Error(`A row of ${name} has no field ${field}`)
+				return `sample ${field}`
+			},
+		},
+	)
+	return [row]
+}
 
 /** The schema of the `send_email` payload: any of `kinds`. */
 export const queuedEmail = (kinds: ReadonlyArray<MailKind>) =>
@@ -213,11 +252,7 @@ const make = Effect.fnUntraced(function* (
 
 	// Every declared template must compile now, with a sample for each variable.
 	yield* Effect.forEach(loaded, ({ kind, source }) =>
-		render(
-			kind.template,
-			source,
-			Object.fromEntries(kind.variables.map((name) => [name, `sample ${name}`])),
-		),
+		render(kind.template, source, kind.sample),
 	)
 
 	/** The job's recipients that are still under the per-address cap. */
@@ -262,7 +297,13 @@ const make = Effect.fnUntraced(function* (
 				job.variables,
 			)
 			yield* mailer.send(
-				new MailMessage({ to: recipients, subject: job.options.subject, html, text }),
+				new MailMessage({
+					to: recipients,
+					subject: job.options.subject,
+					headers: job.options.headers,
+					html,
+					text,
+				}),
 			)
 		}),
 	})

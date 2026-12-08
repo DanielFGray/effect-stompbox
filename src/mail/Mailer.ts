@@ -20,6 +20,7 @@ export class MailMessage extends Schema.Class<
 >('MailMessage')({
 	to: Schema.NonEmptyArray(Schema.NonEmptyString),
 	subject: Schema.String,
+	headers: Schema.optional(Schema.Record(Schema.String, Schema.String)),
 	html: Schema.String,
 	text: Schema.String,
 }) {}
@@ -179,6 +180,7 @@ const smtpMailer = Effect.fnUntraced(function* (settings: SmtpSettings, from: st
 						from,
 						to: [...message.to],
 						subject: message.subject,
+						headers: message.headers,
 						html: message.html,
 						text: message.text,
 					}),
