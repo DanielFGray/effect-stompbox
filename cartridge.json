@@ -8,18 +8,26 @@
 		},
 		{
 			"database": "stompbox_setlist_base",
+			"shadow": false,
+			"test": false,
 			"extensions": ["citext", "pgcrypto", "uuid-ossp"]
 		},
 		{
 			"database": "stompbox_dfg_rocks",
+			"shadow": false,
+			"test": false,
 			"extensions": ["citext", "pgcrypto", "uuid-ossp"]
 		},
 		{
 			"database": "stompbox_dfg_rocks_base",
+			"shadow": false,
+			"test": false,
 			"extensions": ["citext", "pgcrypto", "uuid-ossp"]
 		},
 		{
 			"database": "stompbox_template",
+			"shadow": false,
+			"test": false,
 			"extensions": [
 				"uuid-ossp",
 				"citext",
@@ -32,26 +40,38 @@
 		},
 		{
 			"database": "stompbox_dfg_codes",
+			"shadow": false,
+			"test": false,
 			"extensions": ["citext", "pgcrypto"]
 		},
 		{
 			"database": "stompbox_visitor",
+			"shadow": false,
+			"test": false,
 			"extensions": []
 		},
 		{
 			"database": "stompbox_delivery",
+			"shadow": false,
+			"test": false,
 			"extensions": []
 		},
 		{
 			"database": "stompbox_auth",
+			"shadow": false,
+			"test": false,
 			"extensions": ["pgsodium"]
 		},
 		{
 			"database": "stompbox_knowledgebase_test",
+			"shadow": false,
+			"test": false,
 			"extensions": ["citext", "pgsodium"]
 		},
 		{
 			"database": "stompbox_testing_test",
+			"shadow": false,
+			"test": false,
 			"extensions": []
 		}
 	],
