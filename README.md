@@ -13,6 +13,8 @@ their peer dependencies, and owns everything else as plain Effect code.
 - **Auth**: `/auth`, `/auth/api`, `/auth/http`.
 - **HTTP**: `/http`, `/http/server`, `/http/client`.
 - **Mail and jobs**: `/mail`, `/delivery`, `/worker`.
+- **Page views**: `/pageviews/server` (the beacon route and its log record),
+  `/pageviews/client` (the framework-free sender; `docs/pageviews/`).
 - **Server-owned UI**: `/liveview` (Effect UI rendered on the server, patched
   into the browser over a WebSocket; Bun only; `docs/liveview/`).
 
