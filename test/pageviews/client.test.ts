@@ -74,6 +74,17 @@ const stubBrowser = (referrer = '') => {
 		addEventListener: add('document'),
 		removeEventListener: remove('document'),
 	}
+	const navigatorStub = {
+		doNotTrack: null as string | null,
+		sendBeacon: (url: string, blob: Blob) => {
+			void blob
+				.text()
+				.then((text) =>
+					beacons.push({ url, body: JSON.parse(text) as Record<string, unknown> }),
+				)
+			return true
+		},
+	}
 	const store = new Map<string, string>()
 	const globals = {
 		window: {
@@ -82,17 +93,7 @@ const stubBrowser = (referrer = '') => {
 			removeEventListener: remove('window'),
 		},
 		document: documentStub,
-		navigator: {
-			doNotTrack: null,
-			sendBeacon: (url: string, blob: Blob) => {
-				void blob
-					.text()
-					.then((text) =>
-						beacons.push({ url, body: JSON.parse(text) as Record<string, unknown> }),
-					)
-				return true
-			},
-		},
+		navigator: navigatorStub,
 		sessionStorage: {
 			getItem: (key: string) => store.get(key) ?? null,
 			setItem: (key: string, value: string) => void store.set(key, value),
@@ -112,20 +113,21 @@ const stubBrowser = (referrer = '') => {
 	const emit = (key: string) => {
 		for (const fn of listeners.get(key) ?? []) fn()
 	}
-	return { beacons, documentStub, emit, restore }
+	// sendBeacon's Blob is read asynchronously, so tests wait a tick before counting.
+	const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+	return { beacons, documentStub, navigatorStub, emit, restore, settle }
 }
+
+const start = (path = '/') =>
+	startPageViews({ endpoint: '/api/page-view', visitIdKey: 'test.visit-id', path })
 
 describe('startPageViews', () => {
 	it('sends the left page on navigation, then the current page once when the tab hides', async () => {
 		const stub = stubBrowser()
 		try {
-			const tracker = startPageViews({
-				endpoint: '/api/page-view',
-				visitIdKey: 'test.visit-id',
-				path: '/',
-			})
+			const tracker = start('/')
 			tracker.navigate('/blog')
-			await new Promise((resolve) => setTimeout(resolve, 0))
+			await stub.settle()
 			assert.strictEqual(stub.beacons.length, 1)
 			const left = stub.beacons[0]?.body ?? assert.fail('no beacon for the left page')
 			assert.deepStrictEqual(Object.keys(left).sort(), [
@@ -140,13 +142,98 @@ describe('startPageViews', () => {
 			stub.documentStub.visibilityState = 'hidden'
 			stub.emit('document:visibilitychange')
 			stub.emit('window:pagehide')
-			await new Promise((resolve) => setTimeout(resolve, 0))
+			await stub.settle()
 			assert.strictEqual(stub.beacons.length, 2)
 			const current = stub.beacons[1]
 			assert.strictEqual(current?.url, '/api/page-view')
 			assert.strictEqual(current?.body.path, '/blog')
 			assert.strictEqual(current?.body.previous_path, '/')
 
+			tracker.stop()
+		} finally {
+			stub.restore()
+		}
+	})
+
+	it('reports a visible-then-hidden departure once when pagehide runs first', async () => {
+		const stub = stubBrowser()
+		try {
+			const tracker = start('/')
+			// A link click to a new document: pagehide fires while still visible,
+			// then visibilitychange reports hidden.
+			stub.emit('window:pagehide')
+			stub.documentStub.visibilityState = 'hidden'
+			stub.emit('document:visibilitychange')
+			await stub.settle()
+			assert.strictEqual(stub.beacons.length, 1)
+			assert.strictEqual(stub.beacons[0]?.body.path, '/')
+			tracker.stop()
+		} finally {
+			stub.restore()
+		}
+	})
+
+	it('reports a hidden-then-pagehide departure once', async () => {
+		const stub = stubBrowser()
+		try {
+			const tracker = start('/')
+			stub.documentStub.visibilityState = 'hidden'
+			stub.emit('document:visibilitychange')
+			stub.emit('window:pagehide')
+			await stub.settle()
+			assert.strictEqual(stub.beacons.length, 1)
+			tracker.stop()
+		} finally {
+			stub.restore()
+		}
+	})
+
+	it('reports the same page again after the tab is shown and hidden', async () => {
+		const stub = stubBrowser()
+		try {
+			const tracker = start('/')
+			stub.documentStub.visibilityState = 'hidden'
+			stub.emit('document:visibilitychange')
+			stub.documentStub.visibilityState = 'visible'
+			stub.emit('document:visibilitychange')
+			stub.documentStub.visibilityState = 'hidden'
+			stub.emit('document:visibilitychange')
+			await stub.settle()
+			assert.strictEqual(stub.beacons.length, 2)
+			assert.strictEqual(stub.beacons[1]?.body.path, '/')
+			tracker.stop()
+		} finally {
+			stub.restore()
+		}
+	})
+
+	it('does not resend the hidden page when the route changes while hidden', async () => {
+		const stub = stubBrowser()
+		try {
+			const tracker = start('/')
+			stub.documentStub.visibilityState = 'hidden'
+			stub.emit('document:visibilitychange')
+			tracker.navigate('/blog')
+			await stub.settle()
+			assert.strictEqual(stub.beacons.length, 1)
+			assert.strictEqual(stub.beacons[0]?.body.path, '/')
+			tracker.stop()
+		} finally {
+			stub.restore()
+		}
+	})
+
+	it('stops reporting when the visitor opts out after startup', async () => {
+		const stub = stubBrowser()
+		try {
+			const tracker = start('/')
+			stub.navigatorStub.doNotTrack = '1'
+			tracker.navigate('/blog')
+			stub.documentStub.visibilityState = 'hidden'
+			stub.emit('document:visibilitychange')
+			stub.emit('window:pagehide')
+			await stub.settle()
+			assert.strictEqual(stub.beacons.length, 0)
 			tracker.stop()
 		} finally {
 			stub.restore()

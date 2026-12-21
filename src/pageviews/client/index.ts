@@ -41,22 +41,25 @@ export function startPageViews(options: PageViewsOptions): PageViews {
 		startedAt: performance.now(),
 		referrerHost: referrer.host,
 	}
-	// A hidden tab sends its record once. The next pagehide then has nothing new to report.
-	let hiddenRecordSent = false
+	// A browser can fire both pagehide and a hidden visibilitychange for one
+	// departure, and a route change can follow a hide. The flag keeps each
+	// page's interval to one record; it clears when the timer restarts.
+	let reported = false
 
-	const send = () =>
+	const send = () => {
+		// Checked at each send, so a visitor who opts out mid-visit stops reporting.
+		if (reported || !trackingAllowed()) return
+		reported = true
 		sendPageView(options.endpoint, pageViewPayload(active, visitId, performance.now()))
-
-	const onPageHide = () => {
-		if (document.visibilityState !== 'hidden' || !hiddenRecordSent) send()
 	}
+
+	const onPageHide = () => send()
 	const onVisibilityChange = () => {
 		if (document.visibilityState === 'hidden') {
 			send()
-			hiddenRecordSent = true
 		} else {
 			active = { ...active, startedAt: performance.now() }
-			hiddenRecordSent = false
+			reported = false
 		}
 	}
 
@@ -73,6 +76,7 @@ export function startPageViews(options: PageViewsOptions): PageViews {
 				startedAt: performance.now(),
 				referrerHost: '',
 			}
+			reported = false
 		},
 		stop() {
 			window.removeEventListener('pagehide', onPageHide)

@@ -15,8 +15,9 @@ const PageView = Schema.Struct({
 })
 
 /**
- * Accepts one page view and logs only its derived device and browser classes.
- * Bots are not logged. Every outcome answers 204, so a page never sees a failure.
+ * Accepts one page view and logs it. The user agent is reduced to its device
+ * and browser classes before logging; the raw string is never logged. Bots are
+ * not logged. Every outcome answers 204, so a page never sees a failure.
  */
 const recordPageView = Effect.gen(function* () {
 	const pageView = yield* HttpServerRequest.schemaBodyJson(PageView)
