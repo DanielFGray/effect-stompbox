@@ -1,0 +1,50 @@
+/**
+ * Mounts a liveview session can run: an Effect UI mount definition that also
+ * keeps what the published `Mount` type hides and a remote host needs, the
+ * args Schema, a result Schema and the body (docs/liveview/client-hooks.md §3).
+ *
+ * The factory these return is a real Effect UI mount: views, `Mount.map`,
+ * Scene tests and `BrowserHost` use it unchanged. A liveview server runs a
+ * stand-in for it and the browser client runs the body.
+ *
+ * This module is imported by the browser bundle, so it imports no server code.
+ */
+import { Result, Schema, Stream } from 'effect';
+import type { Command } from 'effect/ui';
+import { Mount } from 'effect/ui';
+/** What liveview reads from a `LiveMount` factory. */
+export interface Definition<Args = any, A = any, Node = any> {
+    readonly name: string;
+    readonly args: Codec<Args>;
+    readonly result: Codec<A>;
+    readonly body: (node: Node, args: Args, changes: Stream.Stream<Args>) => Stream.Stream<A>;
+}
+/** A JSON codec for one Schema: what crosses the wire, both ways. */
+export interface Codec<A> {
+    readonly encode: (value: A) => Result.Result<unknown, Schema.SchemaError>;
+    readonly decode: (input: unknown) => Result.Result<A, Schema.SchemaError>;
+    /** The Schema's equivalence: Effect UI's own test for changed mount args. */
+    readonly equals: (self: A, that: A) => boolean;
+}
+/** An Effect UI mount factory that liveview can run. */
+export type LiveMount<Args, A, Node> = Mount.Factory<Args, A, Node, never> & {
+    readonly [TypeId]: Definition<Args, A, Node>;
+};
+/** The options of `makeStream`: Effect UI's, plus the result Schema. */
+export interface Options<In extends Command.ArgsInput, A, Node> {
+    readonly args?: In | undefined;
+    /** Decodes a result arriving from the browser, which is untrusted input. */
+    readonly result: Schema.Codec<A, any>;
+    readonly paint?: ((node: Node, args: Command.ArgsOf<In>) => void) | undefined;
+}
+/**
+ * A mount whose body reports any number of results, such as an editor's
+ * changes. The body requires no services: the browser runs it with no Layer.
+ */
+export declare const makeStream: <const Name extends string, const In extends Command.ArgsInput = {}, A = never, Node = unknown>(name: Name, options: Options<In, A, Node>, body: (node: Node, args: Command.ArgsOf<In>, changes: Stream.Stream<Command.ArgsOf<In>>) => Stream.Stream<A>) => LiveMount<Command.ArgsOf<In>, A, Node>;
+/** The mounts one app defines, by name: what a session and a client run. */
+export type Registry = ReadonlyMap<string, Definition>;
+/** Collects mounts by name. Two mounts with one name is a programming error. */
+export declare const registry: (mounts: ReadonlyArray<LiveMount<any, any, any>>) => Registry;
+declare const TypeId: '~@danielfgray/stompbox/liveview/LiveMount';
+export {};
