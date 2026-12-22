@@ -45,8 +45,7 @@ import them without the SQL driver.
 
 ## Error classes
 
-The package owns one class per status, with only the reasons its own code
-raises:
+The package owns one shared class per status. Its standard answers use:
 
 - `InternalError` 500 `{ message, traceId }`
 - `InvalidOperation` 400, reason `invalid_input`, with `issues`
@@ -55,9 +54,11 @@ raises:
 - `ServiceUnavailable` 503, reason `busy` | `timed_out` | `misconfigured`
 
 `boundaryErrors` lists the classes the boundary and the standard answers
-raise. An app-specific refusal is the app's own tagged class with its status
-(`SlugTaken` 409, `AlreadyMember` 409). The client tells errors apart by
-`_tag`.
+raise. `Locked` and `TooManyRequests` are not in it: no standard answer
+raises them. An app that raises them lists them in its boundary tag, beside
+its own classes. An app-specific refusal is the app's own tagged class with
+its status (`SlugTaken` 409, `AlreadyMember` 409). The client tells errors
+apart by `_tag`.
 
 ## The boundary tag
 
