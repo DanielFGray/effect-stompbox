@@ -13,7 +13,7 @@ export interface PageViewsOptions {
 	 * for the first record. Defaults to dropping it (`''`), so dynamic route
 	 * segments are never logged unless the app opts in.
 	 */
-	readonly referrerPath?: (pathname: string) => string
+	readonly referrerPath?: ((pathname: string) => string) | undefined
 }
 
 export interface PageViews {
@@ -121,7 +121,7 @@ export function initialReferrer(
 	referrerPath?: (pathname: string) => string,
 ) {
 	const url = parseUrl(referrer)
-	if (!url) return { path: '', host: '' }
+	if (!url || url.origin === 'null') return { path: '', host: '' }
 	return url.origin === origin
 		? { path: referrerPath ? referrerPath(url.pathname) : '', host: '' }
 		: { path: '', host: url.host }

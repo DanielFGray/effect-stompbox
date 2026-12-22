@@ -75,9 +75,26 @@ describe('initialReferrer', () => {
 		assert.strictEqual(called, false)
 	})
 
-	it('gives empty fields for no referrer or one that is not a URL', () => {
-		assert.deepStrictEqual(initialReferrer('', origin), { path: '', host: '' })
-		assert.deepStrictEqual(initialReferrer('not a url', origin), { path: '', host: '' })
+	it('gives empty fields for no referrer, an invalid URL, or an opaque origin', () => {
+		let called = false
+		const label = () => {
+			called = true
+			return 'unexpected'
+		}
+		assert.deepStrictEqual(initialReferrer('', origin, label), { path: '', host: '' })
+		assert.deepStrictEqual(initialReferrer('not a url', origin, label), {
+			path: '',
+			host: '',
+		})
+		assert.deepStrictEqual(initialReferrer('data:text/plain,secret', 'null', label), {
+			path: '',
+			host: '',
+		})
+		assert.deepStrictEqual(initialReferrer('file:///tmp/secret', 'null', label), {
+			path: '',
+			host: '',
+		})
+		assert.strictEqual(called, false)
 	})
 })
 
@@ -150,7 +167,7 @@ const start = (path = '/', referrerPath?: (pathname: string) => string) =>
 		endpoint: '/api/page-view',
 		visitIdKey: 'test.visit-id',
 		path,
-		...(referrerPath ? { referrerPath } : {}),
+		referrerPath,
 	})
 
 describe('startPageViews', () => {
