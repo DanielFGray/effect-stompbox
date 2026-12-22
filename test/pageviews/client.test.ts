@@ -75,6 +75,21 @@ describe('initialReferrer', () => {
 		assert.strictEqual(called, false)
 	})
 
+	it('keeps the host of an external opaque-origin referrer and does not call referrerPath', () => {
+		let called = false
+		assert.deepStrictEqual(
+			initialReferrer('android-app://com.google.android.gm/', origin, () => {
+				called = true
+				return 'unexpected'
+			}),
+			{
+				path: '',
+				host: 'com.google.android.gm',
+			},
+		)
+		assert.strictEqual(called, false)
+	})
+
 	it('gives empty fields for no referrer, an invalid URL, or an opaque origin', () => {
 		let called = false
 		const label = () => {

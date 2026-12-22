@@ -112,8 +112,10 @@ export function pageViewPayload(page: ActivePage, visitId: string, now: number) 
 /**
  * Splits the referrer into a same-site label or the host of an external one.
  * A same-origin referrer's path is dropped unless `referrerPath` maps it, so
- * dynamic segments are never logged by default. A referrer that is not a URL,
- * or has no origin, gives empty fields.
+ * dynamic segments are never logged by default. An opaque origin (`'null'`)
+ * never counts as same-origin and never calls `referrerPath`; if it has a
+ * host (such as `android-app://`), that host is kept as an external referrer.
+ * A referrer that is not a URL gives empty fields.
  */
 export function initialReferrer(
 	referrer: string,
@@ -121,10 +123,11 @@ export function initialReferrer(
 	referrerPath?: (pathname: string) => string,
 ) {
 	const url = parseUrl(referrer)
-	if (!url || url.origin === 'null') return { path: '', host: '' }
-	return url.origin === origin
-		? { path: referrerPath ? referrerPath(url.pathname) : '', host: '' }
-		: { path: '', host: url.host }
+	if (!url) return { path: '', host: '' }
+	if (url.origin !== 'null' && url.origin === origin) {
+		return { path: referrerPath ? referrerPath(url.pathname) : '', host: '' }
+	}
+	return { path: '', host: url.host }
 }
 
 function parseUrl(value: string) {
