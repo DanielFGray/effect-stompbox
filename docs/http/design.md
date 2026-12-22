@@ -53,11 +53,15 @@ raises:
 - `Unauthorized` 401, `Forbidden` 403 (`access_denied`), `NotFound` 404
 - `Conflict` 409, reason `already_exists` | `related_data`
 - `ServiceUnavailable` 503, reason `busy` | `timed_out` | `misconfigured`
+- `Locked` 423, no reason
+- `TooManyRequests` 429, no reason
 
 `boundaryErrors` lists the classes the boundary and the standard answers
-raise. An app-specific refusal is the app's own tagged class with its status
-(`SlugTaken` 409, `AlreadyMember` 409). The client tells errors apart by
-`_tag`.
+raise. `Locked` and `TooManyRequests` are not in it: no standard answer
+raises them. An app that raises them lists them in its boundary tag, beside
+its own classes. An app-specific refusal is the app's own tagged class with
+its status (`SlugTaken` 409, `AlreadyMember` 409). The client tells errors
+apart by `_tag`.
 
 ## The boundary tag
 

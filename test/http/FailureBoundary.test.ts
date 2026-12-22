@@ -17,6 +17,8 @@ import {
 	Forbidden,
 	InternalError,
 	InvalidOperation,
+	Locked,
+	TooManyRequests,
 } from '../../src/http/index.ts'
 import { DatabaseAnswers, FailureBoundaryLayer } from '../../src/http/server/index.ts'
 
@@ -28,7 +30,7 @@ class SlugTaken extends Schema.TaggedError<
 
 class FailureBoundary extends HttpApiMiddleware.Service<FailureBoundary>()(
 	'test/FailureBoundary',
-	{ error: [...boundaryErrors, SlugTaken] },
+	{ error: [...boundaryErrors, SlugTaken, Locked, TooManyRequests] },
 ) {}
 
 class Api extends HttpApi.make('test').add(
@@ -41,6 +43,8 @@ class Api extends HttpApi.make('test').add(
 			}),
 		)
 		.add(HttpApiEndpoint.post('boom', '/boom'))
+		.add(HttpApiEndpoint.post('locked', '/locked'))
+		.add(HttpApiEndpoint.post('throttled', '/throttled'))
 		.middleware(FailureBoundary),
 ) {}
 
@@ -72,7 +76,11 @@ const handlers = HttpApiBuilder.group(Api, 'things', (h) =>
 			)
 			.handle('denied', () => Effect.fail(refused('42501', Option.none())))
 			.handle('create', () => Effect.void)
-			.handle('boom', () => Effect.die(new Error('connection string postgres://secret'))),
+			.handle('boom', () => Effect.die(new Error('connection string postgres://secret')))
+			.handle('locked', () => Effect.fail(new Locked({ message: 'Locked.' })))
+			.handle('throttled', () =>
+				Effect.fail(new TooManyRequests({ message: 'Slow down.' })),
+			),
 	),
 )
 
@@ -149,6 +157,24 @@ layer(served.pipe(Layer.provideMerge(FetchHttpClient.layer)), {
 				assert.strictEqual(body.issues[0].path[0], 'payload')
 				assert.deepStrictEqual(body.issues[0].path.slice(1), ['name'])
 			}),
+	)
+
+	it.effect('answers a locked target as Locked, 423', () =>
+		Effect.gen(function* () {
+			const client = yield* HttpApiClient.make(Api, { baseUrl: yield* baseUrl })
+			const error = yield* Effect.flip(client.things.locked())
+			assert.instanceOf(error, Locked)
+			assert.strictEqual((yield* post('/locked')).status, 423)
+		}),
+	)
+
+	it.effect('answers too many requests as TooManyRequests, 429', () =>
+		Effect.gen(function* () {
+			const client = yield* HttpApiClient.make(Api, { baseUrl: yield* baseUrl })
+			const error = yield* Effect.flip(client.things.throttled())
+			assert.instanceOf(error, TooManyRequests)
+			assert.strictEqual((yield* post('/throttled')).status, 429)
+		}),
 	)
 
 	it.effect(

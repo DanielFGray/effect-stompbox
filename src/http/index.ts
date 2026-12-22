@@ -90,6 +90,18 @@ export class ServiceUnavailable extends Schema.TaggedError<
 	{ httpApiStatus: 503 },
 ) {}
 
+/** The target is locked by another change, so the request cannot change it now. */
+export class Locked extends Schema.TaggedError<
+	Locked,
+	{ readonly brand: unique symbol }
+>()('Locked', { message: Schema.String }, { httpApiStatus: 423 }) {}
+
+/** The client sent too many requests in a short window; it may send again later. */
+export class TooManyRequests extends Schema.TaggedError<
+	TooManyRequests,
+	{ readonly brand: unique symbol }
+>()('TooManyRequests', { message: Schema.String }, { httpApiStatus: 429 }) {}
+
 /** The classes the boundary and the standard database answers raise. An app's boundary tag lists these and its own classes. */
 export const boundaryErrors = [
 	InternalError,
