@@ -51,6 +51,30 @@ Each step ends with a check that does not depend on our own opinion.
 
 A council review comes before the code of each package.
 
+## Copying a module out
+
+Each module's source is in `src/<module>/` in the tagged commit, next to the
+built `dist/`. The subpath's `stompbox-source` export points there, so your
+editor opens the TypeScript. A copy is the exit: it is a hand edit, not a
+command. After it, the app no longer receives that module's fixes
+(ADR 0011).
+
+1. Copy `src/<module>/` into your app's source tree.
+2. List the folders it imports from with
+   `rg -o "from '(\.\./)+[^/']+" src/<module> --no-filename | sort -u`. Skip
+   the module's own folder. Copy each other folder the list names, then repeat
+   the search on the copies until it names nothing new. For `auth`, that
+   gives `db`, `delivery` and `visitor`, and `delivery` and `visitor` in turn
+   name `checker`.
+3. Change the imports that name `@danielfgray/stompbox/<module>` so they point
+   at your copy. The service keys in strings such as
+   `'@danielfgray/stompbox/visitor/Visitor'` are identifiers, not import
+   paths. Keep them unless one app loads the package and the copy together.
+4. Remove the app's import of the package subpath, and install the optional
+   peer dependencies the module needs (see `package.json`).
+5. Commit the copy. To port a later fix, read the stompbox tag log for that
+   module and apply the change by hand.
+
 ## Release
 
 `bun run release` tags the version in `package.json` at HEAD as `v<version>`.
@@ -70,6 +94,8 @@ exists. Apps install the tag with `bun install --ignore-scripts`
   (ADR 0010).
 - Each module is opt-in: its dependencies are optional peers, and an app that
   does not import it pays nothing for it.
+- Shared code ships as modules with options, and each module can be copied
+  out and edited (ADR 0011).
 - No module only renames Effect (ADR 0005).
 - Auth, migrations and the worker require Postgres (ADR 0001).
 - A second adapter for a service ships only when an app uses it or Effect
