@@ -45,16 +45,13 @@ import them without the SQL driver.
 
 ## Error classes
 
-The package owns one class per status, with only the reasons its own code
-raises:
+The package owns one shared class per status. Its standard answers use:
 
 - `InternalError` 500 `{ message, traceId }`
 - `InvalidOperation` 400, reason `invalid_input`, with `issues`
 - `Unauthorized` 401, `Forbidden` 403 (`access_denied`), `NotFound` 404
 - `Conflict` 409, reason `already_exists` | `related_data`
 - `ServiceUnavailable` 503, reason `busy` | `timed_out` | `misconfigured`
-- `Locked` 423, no reason
-- `TooManyRequests` 429, no reason
 
 `boundaryErrors` lists the classes the boundary and the standard answers
 raise. `Locked` and `TooManyRequests` are not in it: no standard answer
