@@ -1,5 +1,6 @@
 ---
 status: accepted
+amended_in_part_by: '2026-12-21, apps own their auth tables (see Amendment)'
 ---
 
 # Features are delivered as versioned SQL in package-owned schemas
@@ -49,3 +50,19 @@ Each of these is hard to undo once apps depend on it:
 - The server refuses to start when a feature in the database is behind the
   code, and starts when it is ahead, so old code keeps running during a
   deploy.
+
+## Amendment, 2026-12-21
+
+The user decided that the runner does not deliver auth tables. This amends
+the auth parts of the decision above: "Package-owned schemas" for `auth` and
+`auth_private`, the `auth.*` consequence, and the rejected "Copy the SQL into
+each app" option, which is reversed for auth tables.
+
+- An app owns its sessions and password tables. It migrates them with
+  graphile-migrate.
+- Decided, not built: stompbox ships starter auth SQL, and checks that the
+  app's tables fit it. The app copies the starter SQL once, by design.
+  After that copy, the app must apply any later SQL fixes itself. Today
+  `/auth` still ships its tables as delivery features.
+- The runner stays for now, and the user has not decided what `/delivery`
+  does. The rules above still apply to any feature the runner delivers.

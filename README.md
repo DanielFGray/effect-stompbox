@@ -51,6 +51,42 @@ Each step ends with a check that does not depend on our own opinion.
 
 A council review comes before the code of each package.
 
+## Copying a module out
+
+The source of each module is in `src/<module>/` in the tagged commit. An app
+that installs the package has the same folder under
+`node_modules/@danielfgray/stompbox/src/`. A copy is the exit. It is a hand
+edit, not a command. After it, the app stops receiving that module's fixes
+(ADR 0011).
+
+1. Copy `src/<module>/` into your app's source tree.
+2. Find the stompbox folders the copy imports from:
+   `rg -o -r '$2' "from '(\.\./)+([A-Za-z]+)/" <copy> --no-filename | sort -u`.
+   The pattern matches only a folder name followed by `/`, so a nested file
+   such as `../index.ts` or `../../db` without a trailing path is not listed.
+   Skip the copy's own name if it appears. Each name left is a stompbox module.
+3. Rewrite each such import to its subpath. For example,
+   `from '../db/index.ts'` becomes `from '@danielfgray/stompbox/db'`. The
+   subpath's index must export every name the copy imports from it. The index
+   can load more than the file the import named, so the copy also needs the
+   optional peer dependencies of every subpath it now imports (see
+   `package.json`). `/http` and `/auth/api` are meant for the browser bundle,
+   and their copies then load `kysely`.
+4. Change the app's imports of `@danielfgray/stompbox/<module>` so they point
+   at the copy. The app keeps its other stompbox imports.
+5. Run the app's type-check, then start the app and load the copy. The
+   type-check does not show a missing peer dependency, which fails only when
+   the module loads.
+6. Commit the copy. Keep the `@danielfgray/stompbox/...` service keys in the
+   copy as they are. They identify the services at runtime. To port a later
+   fix, read the stompbox tag log for that module and apply the change by hand.
+7. Know what an edit reaches. An edit in the copy changes what your app calls
+   directly. Other package modules still import the original module. An edit
+   reaches them if your app provides the service under the same key, or if
+   you also copy those modules and point their imports at your local copy.
+   Find the package modules that import a folder with
+   `rg -l "from '(\.\./)+<module>/" node_modules/@danielfgray/stompbox/src`.
+
 ## Release
 
 `bun run release` tags the version in `package.json` at HEAD as `v<version>`.
@@ -70,6 +106,8 @@ exists. Apps install the tag with `bun install --ignore-scripts`
   (ADR 0010).
 - Each module is opt-in: its dependencies are optional peers, and an app that
   does not import it pays nothing for it.
+- Shared code ships as modules with options, and each module can be copied
+  out and edited (ADR 0011).
 - No module only renames Effect (ADR 0005).
 - Auth, migrations and the worker require Postgres (ADR 0001).
 - A second adapter for a service ships only when an app uses it or Effect
