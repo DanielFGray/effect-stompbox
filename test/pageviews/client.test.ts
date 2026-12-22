@@ -34,18 +34,45 @@ describe('pageViewPayload', () => {
 describe('initialReferrer', () => {
 	const origin = 'https://dfg.example'
 
-	it('keeps the path of a same-site referrer', () => {
+	it('drops the path of a same-site referrer by default', () => {
+		assert.deepStrictEqual(initialReferrer('https://dfg.example/s/secret-data', origin), {
+			path: '',
+			host: '',
+		})
 		assert.deepStrictEqual(initialReferrer('https://dfg.example/blog/x', origin), {
+			path: '',
+			host: '',
+		})
+	})
+
+	it('maps a same-site referrer pathname when referrerPath is provided', () => {
+		const label = (pathname: string) => (pathname.startsWith('/s/') ? '/s' : pathname)
+		assert.deepStrictEqual(
+			initialReferrer('https://dfg.example/s/secret-data', origin, label),
+			{
+				path: '/s',
+				host: '',
+			},
+		)
+		assert.deepStrictEqual(initialReferrer('https://dfg.example/blog/x', origin, label), {
 			path: '/blog/x',
 			host: '',
 		})
 	})
 
-	it('keeps only the host of an external referrer', () => {
-		assert.deepStrictEqual(initialReferrer('https://news.example/item?id=1', origin), {
-			path: '',
-			host: 'news.example',
-		})
+	it('keeps only the host of an external referrer and does not call referrerPath', () => {
+		let called = false
+		assert.deepStrictEqual(
+			initialReferrer('https://news.example/item?id=1', origin, () => {
+				called = true
+				return 'unexpected'
+			}),
+			{
+				path: '',
+				host: 'news.example',
+			},
+		)
+		assert.strictEqual(called, false)
 	})
 
 	it('gives empty fields for no referrer or one that is not a URL', () => {
@@ -118,8 +145,13 @@ const stubBrowser = (referrer = '') => {
 	return { beacons, documentStub, navigatorStub, emit, restore, settle }
 }
 
-const start = (path = '/') =>
-	startPageViews({ endpoint: '/api/page-view', visitIdKey: 'test.visit-id', path })
+const start = (path = '/', referrerPath?: (pathname: string) => string) =>
+	startPageViews({
+		endpoint: '/api/page-view',
+		visitIdKey: 'test.visit-id',
+		path,
+		...(referrerPath ? { referrerPath } : {}),
+	})
 
 describe('startPageViews', () => {
 	it('sends the left page on navigation, then the current page once when the tab hides', async () => {
@@ -217,6 +249,40 @@ describe('startPageViews', () => {
 			await stub.settle()
 			assert.strictEqual(stub.beacons.length, 1)
 			assert.strictEqual(stub.beacons[0]?.body.path, '/')
+			tracker.stop()
+		} finally {
+			stub.restore()
+		}
+	})
+
+	it('drops a /s/<data> same-origin referrer from previous_path by default', async () => {
+		const stub = stubBrowser('https://dfg.example/s/secret-playground-data')
+		try {
+			const tracker = start('/new')
+			stub.documentStub.visibilityState = 'hidden'
+			stub.emit('document:visibilitychange')
+			await stub.settle()
+			assert.strictEqual(stub.beacons.length, 1)
+			assert.strictEqual(stub.beacons[0]?.body.previous_path, '')
+			assert.strictEqual(stub.beacons[0]?.body.referrer_host, '')
+			tracker.stop()
+		} finally {
+			stub.restore()
+		}
+	})
+
+	it('uses referrerPath to label a same-origin referrer on the first record', async () => {
+		const stub = stubBrowser('https://dfg.example/s/secret-playground-data')
+		try {
+			const tracker = start('/new', (pathname) =>
+				pathname.startsWith('/s/') ? '/s' : pathname,
+			)
+			stub.documentStub.visibilityState = 'hidden'
+			stub.emit('document:visibilitychange')
+			await stub.settle()
+			assert.strictEqual(stub.beacons.length, 1)
+			assert.strictEqual(stub.beacons[0]?.body.previous_path, '/s')
+			assert.strictEqual(stub.beacons[0]?.body.referrer_host, '')
 			tracker.stop()
 		} finally {
 			stub.restore()
