@@ -18,7 +18,9 @@ module. It covered five apps and 19 pairs: rate limit, health and boot wait,
 mail, worker, the loopback API client, and auth SQL.
 
 - 15 pairs differ only by options: rules, probes, the crontab, cookie
-  forwarding, the mail brand, the header name.
+  forwarding, the mail brand, the header name. This count includes two pairs
+  that also show drift: dfg.rocks's rate limit and loopback client. The 3
+  drift pairs are counted separately.
 - 3 pairs differ with no recorded reason. That is drift.
 - 1 pair matches the template.
 - 0 pairs carry a code edit that has a reason and that an option cannot
@@ -56,19 +58,30 @@ code, because each app wrote its own. The evidence does not cover sessions.
 
 - A copy names the other modules through their subpaths, such as
   `@danielfgray/stompbox/db`. Each name the copy imports must come from that
-  subpath's index. The copy of `/visitor` type-checks this way against the
-  package's `checker`, `db` and `delivery`.
+  subpath's index. A subpath index can load more than the file the import
+  named. The copy of an import of `../db/DatabaseError.ts` loads `/db`'s
+  index, which loads `Db.ts` and so `kysely`. The copy of `/mail`'s import of
+  `../worker/Job.ts` loads `/worker`'s index, which loads `Runner.ts` and so
+  `graphile-worker`. The copy therefore needs the
+  optional peer dependencies of every subpath it now imports. For `/http` and
+  `/auth/api`, which are meant for the client bundle, that puts `kysely` in
+  browser code.
 - A service key is a string, and that string is the runtime identity of the
   service in Effect. A copy keeps its key, so it works with the package
   modules that use the same service.
-- A difference that an option can express becomes an option. A difference
-  that an option cannot express is a reason to add an option.
-- Rule 2 is not met today. `/visitor` runs a startup check that reads the
-  feature versions (`docs/delivery/design.md`). `/delivery` refuses to start
-  an app whose database is behind the code (ADR 0007). `/auth` and `/testing`
-  import code from `/visitor`, so they run that check too. The user has not
-  decided how these modules change. That question is open.
-- Rule 3 is not met today: go-to-definition needs declaration maps in the build.
+- A difference that an option cannot express stays in the app. The app wraps
+  the package module in its own code, which ADR 0008 keeps in the app. If a
+  wrapper cannot express the difference, the app copies the module out
+  (rule 4) and stops receiving that module's fixes.
+- Rule 2 is not met today. Importing a module runs nothing. Building
+  `Visitor.layer` in `/visitor` runs `startupCheck`. It checks the role
+  contract (C1, C2 and the session-login check, ADR 0002) and fails with
+  `StartupCheckFailed`. It also checks the feature versions with
+  `versionsBehind`, which returns at once when the app lists no features, as
+  every app does today. `TestApp.layer` in `/testing` always runs checker C1
+  to C8 and needs an approved `surface`. `/testing` imports only `OwnerPool`
+  from `/visitor`. In `/auth`, only `http.ts` uses the `Visitor` service. The
+  user has not decided how these checks change. That question is open.
 - The same decision covers pg-sourcerer's generated Effect code. It stays
   self-contained by default, and a config switch makes it import stompbox.
   That change lives in pg-sourcerer, not in this repository.

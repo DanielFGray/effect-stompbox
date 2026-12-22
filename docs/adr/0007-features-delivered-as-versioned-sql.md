@@ -59,9 +59,11 @@ the auth parts of the decision above: "Package-owned schemas" for `auth` and
 each app" option, which is reversed for auth tables.
 
 - An app owns its sessions and password tables. It migrates them with
-  graphile-migrate, in its own schema.
-- stompbox ships starter auth SQL, and checks that the app's tables fit it.
-  The app copies the starter SQL once. After the copy, the app owns it and
-  gets no later fixes from the package (the exit in ADR 0011).
+  graphile-migrate.
+- Decided, not built: stompbox ships starter auth SQL, and checks that the
+  app's tables fit it. The app copies the starter SQL once. After the copy,
+  the app owns it and gets no later fixes from the package (the exit in
+  ADR 0011). Today `/auth` still ships its tables as delivery features
+  (`src/auth/Feature.ts`, `src/auth/migrations`, `src/auth/passwords`).
 - The runner stays for now, and the user has not decided what `/delivery`
   does. The rules above still apply to any feature the runner delivers.

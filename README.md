@@ -65,11 +65,16 @@ edit, not a command. After it, the app stops receiving that module's fixes
    copy's own folder. Each other folder named there is a stompbox module.
 3. Rewrite each such import to its subpath. For example,
    `from '../db/index.ts'` becomes `from '@danielfgray/stompbox/db'`. The
-   subpath's index must export every name the copy imports from it.
-4. Remove the app's import of the package subpath for the copied module, and
-   install the optional peer dependencies it needs (see `package.json`).
-5. Run the app's type-check. Each name that the subpath does not export fails
-   there.
+   subpath's index must export every name the copy imports from it. The index
+   can load more than the file the import named, so the copy also needs the
+   optional peer dependencies of every subpath it now imports (see
+   `package.json`). For `/http` and `/auth/api`, that includes `kysely`, which
+   is code meant for the browser bundle.
+4. Change the app's imports of `@danielfgray/stompbox/<module>` so they point
+   at the copy. The app keeps its other stompbox imports.
+5. Run the app's type-check, then start the app and load the copy. The
+   type-check does not show a missing peer dependency, which fails only when
+   the module loads.
 6. Commit the copy. Keep the `@danielfgray/stompbox/...` service keys in the
    copy as they are. They identify the services at runtime. To port a later
    fix, read the stompbox tag log for that module and apply the change by hand.
