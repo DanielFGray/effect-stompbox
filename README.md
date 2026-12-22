@@ -68,8 +68,8 @@ edit, not a command. After it, the app stops receiving that module's fixes
    subpath's index must export every name the copy imports from it. The index
    can load more than the file the import named, so the copy also needs the
    optional peer dependencies of every subpath it now imports (see
-   `package.json`). For `/http` and `/auth/api`, that includes `kysely`, which
-   is code meant for the browser bundle.
+   `package.json`). `/http` and `/auth/api` are meant for the browser bundle,
+   and their copies then load `kysely`.
 4. Change the app's imports of `@danielfgray/stompbox/<module>` so they point
    at the copy. The app keeps its other stompbox imports.
 5. Run the app's type-check, then start the app and load the copy. The

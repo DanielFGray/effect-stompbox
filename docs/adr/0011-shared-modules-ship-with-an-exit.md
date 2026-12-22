@@ -79,9 +79,8 @@ code, because each app wrote its own. The evidence does not cover sessions.
   `StartupCheckFailed`. It also checks the feature versions with
   `versionsBehind`, which returns at once when the app lists no features, as
   every app does today. `TestApp.layer` in `/testing` always runs checker C1
-  to C8 and needs an approved `surface`. `/testing` imports only `OwnerPool`
-  from `/visitor`. In `/auth`, only `http.ts` uses the `Visitor` service. The
-  user has not decided how these checks change. That question is open.
+  to C8 and needs an approved `surface`. The user has not decided how these checks change. That question
+  is open.
 - The same decision covers pg-sourcerer's generated Effect code. It stays
   self-contained by default, and a config switch makes it import stompbox.
   That change lives in pg-sourcerer, not in this repository.
