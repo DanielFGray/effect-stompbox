@@ -5,7 +5,7 @@ extends: 0008 (the app passes its own data in), 0010 (opt-in modules)
 
 # Shared infrastructure ships as modules with options, and each module has an exit
 
-Shared code can reach every app in two ways:
+Shared code can reach every app in two ways.
 
 - **Package.** Stompbox ships the code. An app upgrades a tag to get a fix,
   and passes its differences in as options.
@@ -34,14 +34,18 @@ code, because each app wrote its own. The evidence does not cover sessions.
    options for what differs between apps. There is no sync tool.
 2. Importing one module requires no checker, test setup, startup check or
    special files. An app that imports one module installs that module's
-   optional peer dependencies and nothing else.
-3. The source is readable from an app. The tagged commit holds `src/` next to
-   `dist/`. Each subpath's `stompbox-source` export points at its source, so
-   go-to-definition opens TypeScript, not compiled output.
-4. Each module has an exit. An app can copy a module's source into its own
-   tree and edit it. From then on the app no longer receives that module's
-   fixes. The copy is done by hand, from the steps in the README. It is not a
-   command.
+   optional peer dependencies and nothing else. This is the rule for every
+   module. Some modules do not meet it yet (see Consequences).
+3. The source is readable from an app. A git install carries `src/` next to
+   `dist/`, so an app can open `node_modules/@danielfgray/stompbox/src/`.
+   Go-to-definition does not reach it yet. The build emits no declaration
+   maps, and the `stompbox-source` export condition works only where a
+   tsconfig sets `customConditions`. No app sets it.
+4. Each module has an exit. An app can copy one module's `src/<module>/`
+   folder into its own tree and edit it. The copy imports the other stompbox
+   modules from the package, so those keep their fixes. The app stops
+   receiving fixes to the copied module. The exit is a hand copy, not a
+   command. The README gives the steps.
 
 ## Considered options
 
@@ -50,15 +54,21 @@ code, because each app wrote its own. The evidence does not cover sessions.
 
 ## Consequences
 
-- A copy of one module also needs the stompbox modules that it imports. The
-  README gives the search that finds them.
-- A difference that an option can express becomes an option, not a copy. A
-  difference that an option cannot express is a reason to add an option.
-- Rule 2 binds modules added after this ADR. Two existing modules break it.
-  `/visitor` runs a startup check that reads the feature versions
-  (`docs/delivery/design.md`). `/delivery` refuses to start an app whose
-  database is behind the code (ADR 0007). Both stay until the user decides
-  how they change.
+- A copy names the other modules through their subpaths, such as
+  `@danielfgray/stompbox/db`. Each name the copy imports must come from that
+  subpath's index. The copy of `/visitor` type-checks this way against the
+  package's `checker`, `db` and `delivery`.
+- A service key is a string, and that string is the runtime identity of the
+  service in Effect. A copy keeps its key, so it works with the package
+  modules that use the same service.
+- A difference that an option can express becomes an option. A difference
+  that an option cannot express is a reason to add an option.
+- Rule 2 is not met today. `/visitor` runs a startup check that reads the
+  feature versions (`docs/delivery/design.md`). `/delivery` refuses to start
+  an app whose database is behind the code (ADR 0007). `/auth` and `/testing`
+  import code from `/visitor`, so they run that check too. The user has not
+  decided how these modules change. That question is open.
+- Rule 3 is not met today: go-to-definition needs declaration maps in the build.
 - The same decision covers pg-sourcerer's generated Effect code. It stays
-  self-contained by default, and a config switch makes it import stompbox. That
-  change lives in pg-sourcerer, not in this repository.
+  self-contained by default, and a config switch makes it import stompbox.
+  That change lives in pg-sourcerer, not in this repository.

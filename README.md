@@ -53,27 +53,26 @@ A council review comes before the code of each package.
 
 ## Copying a module out
 
-Each module's source is in `src/<module>/` in the tagged commit, next to the
-built `dist/`. The subpath's `stompbox-source` export points there, so your
-editor opens the TypeScript. A copy is the exit: it is a hand edit, not a
-command. After it, the app no longer receives that module's fixes
+The source of each module is in `src/<module>/` in the tagged commit. An app
+that installs the package has the same folder under
+`node_modules/@danielfgray/stompbox/src/`. A copy is the exit. It is a hand
+edit, not a command. After it, the app stops receiving that module's fixes
 (ADR 0011).
 
 1. Copy `src/<module>/` into your app's source tree.
-2. List the folders it imports from with
-   `rg -o "from '(\.\./)+[^/']+" src/<module> --no-filename | sort -u`. Skip
-   the module's own folder. Copy each other folder the list names, then repeat
-   the search on the copies until it names nothing new. For `auth`, that
-   gives `db`, `delivery` and `visitor`, and `delivery` and `visitor` in turn
-   name `checker`.
-3. Change the imports that name `@danielfgray/stompbox/<module>` so they point
-   at your copy. The service keys in strings such as
-   `'@danielfgray/stompbox/visitor/Visitor'` are identifiers, not import
-   paths. Keep them unless one app loads the package and the copy together.
-4. Remove the app's import of the package subpath, and install the optional
-   peer dependencies the module needs (see `package.json`).
-5. Commit the copy. To port a later fix, read the stompbox tag log for that
-   module and apply the change by hand.
+2. Find the imports that leave the copy:
+   `rg -o "from '(\.\./)+[^/']+" <copy> --no-filename | sort -u`. Skip the
+   copy's own folder. Each other folder named there is a stompbox module.
+3. Rewrite each such import to its subpath. For example,
+   `from '../db/index.ts'` becomes `from '@danielfgray/stompbox/db'`. The
+   subpath's index must export every name the copy imports from it.
+4. Remove the app's import of the package subpath for the copied module, and
+   install the optional peer dependencies it needs (see `package.json`).
+5. Run the app's type-check. Each name that the subpath does not export fails
+   there.
+6. Commit the copy. Keep the `@danielfgray/stompbox/...` service keys in the
+   copy as they are. They identify the services at runtime. To port a later
+   fix, read the stompbox tag log for that module and apply the change by hand.
 
 ## Release
 
