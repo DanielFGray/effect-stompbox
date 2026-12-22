@@ -8,6 +8,12 @@ export interface PageViewsOptions {
 	readonly visitIdKey: string
 	/** The path the page shows when tracking starts. */
 	readonly path: string
+	/**
+	 * Turns a same-origin referrer's pathname into the `previous_path` label
+	 * for the first record. Defaults to dropping it (`''`), so dynamic route
+	 * segments are never logged unless the app opts in.
+	 */
+	readonly referrerPath?: ((pathname: string) => string) | undefined
 }
 
 export interface PageViews {
@@ -34,7 +40,11 @@ export function startPageViews(options: PageViewsOptions): PageViews {
 	const visitId = trackingAllowed() ? getVisitId(options.visitIdKey) : null
 	if (!visitId) return { navigate() {}, stop() {} }
 
-	const referrer = initialReferrer(document.referrer, window.location.origin)
+	const referrer = initialReferrer(
+		document.referrer,
+		window.location.origin,
+		options.referrerPath,
+	)
 	let active: ActivePage = {
 		path: options.path,
 		previousPath: referrer.path,
@@ -100,15 +110,24 @@ export function pageViewPayload(page: ActivePage, visitId: string, now: number) 
 }
 
 /**
- * Splits the referrer into the same-site path it came from or the host of an
- * external one. A referrer that is not a URL, or has no origin, gives empty fields.
+ * Splits the referrer into a same-site label or the host of an external one.
+ * A same-origin referrer's path is dropped unless `referrerPath` maps it, so
+ * dynamic segments are never logged by default. An opaque origin (`'null'`)
+ * never counts as same-origin and never calls `referrerPath`; if it has a
+ * host (such as `android-app://`), that host is kept as an external referrer.
+ * A referrer that is not a URL gives empty fields.
  */
-export function initialReferrer(referrer: string, origin: string) {
+export function initialReferrer(
+	referrer: string,
+	origin: string,
+	referrerPath?: (pathname: string) => string,
+) {
 	const url = parseUrl(referrer)
 	if (!url) return { path: '', host: '' }
-	return url.origin === origin
-		? { path: url.pathname, host: '' }
-		: { path: '', host: url.host }
+	if (url.origin !== 'null' && url.origin === origin) {
+		return { path: referrerPath ? referrerPath(url.pathname) : '', host: '' }
+	}
+	return { path: '', host: url.host }
 }
 
 function parseUrl(value: string) {

@@ -30,5 +30,6 @@ its `navigate` on each route change, and calls its `stop` on unmount.
   and the next hide sends a new record for the resumed interval.
 - Beacons go by `navigator.sendBeacon` with an `application/json` Blob.
 
-The external referrer is reduced to its host, and a same-site referrer to its
-path, so no full URL is logged.
+The external referrer is reduced to its host. A same-origin referrer's path is
+dropped by default unless `referrerPath` maps it to a label, so no full URL or
+dynamic route segment is logged.
