@@ -62,10 +62,7 @@ each app" option, which is reversed for auth tables.
   graphile-migrate.
 - Decided, not built: stompbox ships starter auth SQL, and checks that the
   app's tables fit it. The app copies the starter SQL once, by design.
-  Consequence, not part of the decision: after that copy, the package does not
-  update the app's SQL. This differs from the module exit in ADR 0011. An app
-  chooses that exit for a module's source. The starter SQL copy happens once,
-  as the design requires. Today `/auth` still ships its tables as delivery
-  features (`src/auth/Feature.ts`, `src/auth/migrations`, `src/auth/passwords`).
+  After that copy, the app must apply any later SQL fixes itself. Today
+  `/auth` still ships its tables as delivery features.
 - The runner stays for now, and the user has not decided what `/delivery`
   does. The rules above still apply to any feature the runner delivers.

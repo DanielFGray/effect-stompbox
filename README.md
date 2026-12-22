@@ -81,9 +81,9 @@ edit, not a command. After it, the app stops receiving that module's fixes
    copy as they are. They identify the services at runtime. To port a later
    fix, read the stompbox tag log for that module and apply the change by hand.
 7. Know what an edit reaches. An edit in the copy changes what your app calls
-   directly. A package module that imports the copy still runs the package's
-   code. So an edit reaches it only if you also copy that module (repeat steps
-   2 to 6 for it), or if your app provides the service under the same key.
+   directly. Other package modules still import the original module. An edit
+   reaches them if your app provides the service under the same key, or if
+   you also copy those modules and point their imports at your local copy.
    Find the package modules that import a folder with
    `rg -l "from '(\.\./)+<module>/" node_modules/@danielfgray/stompbox/src`.
 

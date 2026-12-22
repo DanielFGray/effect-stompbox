@@ -17,10 +17,9 @@ each app's copy of a shared module and compared it with the template's
 module. It covered five apps and 19 pairs: rate limit, health and boot wait,
 mail, worker, the loopback API client, and auth SQL.
 
-- 15 pairs differ only by options: rules, probes, the crontab, cookie
-  forwarding, the mail brand, the header name. This count includes two pairs
-  that also show drift: dfg.rocks's rate limit and loopback client. The 3
-  drift pairs are counted separately.
+- 15 pairs have differences that options can express: rules, probes, the
+  crontab, cookie forwarding, the mail brand, the header name. Two of these
+  pairs also show drift. The 3 drift-only pairs are counted separately.
 - 3 pairs differ with no recorded reason. That is drift.
 - 1 pair matches the template.
 - 0 pairs carry a code edit that has a reason and that an option cannot
@@ -82,14 +81,14 @@ code, because each app wrote its own. The evidence does not cover sessions.
   the package module in its own code, which ADR 0008 keeps in the app. If a
   wrapper cannot express the difference, the app copies the module out
   (rule 4) and stops receiving that module's fixes.
-- Rule 2 is not met today. Importing a module runs nothing. Building
+- Rule 2 is not met today. Importing a module runs no startup checks. Building
   `Visitor.layer` in `/visitor` runs `startupCheck`. It checks the role
   contract (C1, C2 and the session-login check, ADR 0002) and fails with
   `StartupCheckFailed`. It also checks the feature versions with
   `versionsBehind`, which returns at once when the app lists no features, as
   every app does today. `TestApp.layer` in `/testing` always runs checker C1
-  to C8 and needs an approved `surface`. The user has not decided how these checks change. That question
-  is open.
+  to C8 and needs an approved `surface`. How these checks change remains an
+  open question.
 - The same decision covers pg-sourcerer's generated Effect code. It stays
   self-contained by default, and a config switch makes it import stompbox.
   That change lives in pg-sourcerer, not in this repository.
