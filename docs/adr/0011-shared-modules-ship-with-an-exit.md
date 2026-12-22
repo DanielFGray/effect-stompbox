@@ -38,16 +38,20 @@ code, because each app wrote its own. The evidence does not cover sessions.
    special files. An app that imports one module installs that module's
    optional peer dependencies and nothing else. This is the rule for every
    module. Some modules do not meet it yet (see Consequences).
-3. The source is readable from an app. A git install carries `src/` next to
-   `dist/`, so an app can open `node_modules/@danielfgray/stompbox/src/`.
-   Go-to-definition does not reach it yet. The build emits no declaration
-   maps, and the `stompbox-source` export condition works only where a
-   tsconfig sets `customConditions`. No app sets it.
+3. The source is readable TypeScript on go-to-definition. Today a git install
+   carries `src/` next to `dist/`, so the source sits in
+   `node_modules/@danielfgray/stompbox/src/`. The gap: go-to-definition opens
+   the `.d.ts` files, because the build emits no declaration maps. The
+   `stompbox-source` export condition works only where a tsconfig sets
+   `customConditions`, and no app does.
 4. Each module has an exit. An app can copy one module's `src/<module>/`
-   folder into its own tree and edit it. The copy imports the other stompbox
-   modules from the package, so those keep their fixes. The app stops
-   receiving fixes to the copied module. The exit is a hand copy, not a
-   command. The README gives the steps.
+   folder into its own tree and edit it. The app then stops receiving fixes
+   to that module. The copy's imports of other stompbox modules still resolve
+   to the package. An edit in the copy reaches the app's own calls. It reaches
+   a package module only through a service that the app provides under the
+   same key. An edit to a plain function or class does not reach the package
+   modules that use it. The exit is a hand copy, not a command. The README
+   gives the steps.
 
 ## Considered options
 
@@ -66,6 +70,11 @@ code, because each app wrote its own. The evidence does not cover sessions.
   optional peer dependencies of every subpath it now imports. For `/http` and
   `/auth/api`, which are meant for the client bundle, that puts `kysely` in
   browser code.
+- Package modules import each other by relative path. After an app copies a
+  module, the package modules that import it still run the package's code. To
+  make an edit reach one of them, the app must also copy that module, or
+  provide the service under the same key. The README gives the search that
+  finds these modules.
 - A service key is a string, and that string is the runtime identity of the
   service in Effect. A copy keeps its key, so it works with the package
   modules that use the same service.

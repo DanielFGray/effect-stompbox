@@ -60,9 +60,11 @@ edit, not a command. After it, the app stops receiving that module's fixes
 (ADR 0011).
 
 1. Copy `src/<module>/` into your app's source tree.
-2. Find the imports that leave the copy:
-   `rg -o "from '(\.\./)+[^/']+" <copy> --no-filename | sort -u`. Skip the
-   copy's own folder. Each other folder named there is a stompbox module.
+2. Find the stompbox folders the copy imports from:
+   `rg -o -r '$2' "from '(\.\./)+([A-Za-z]+)/" <copy> --no-filename | sort -u`.
+   The pattern matches only a folder name followed by `/`, so a nested file
+   such as `../index.ts` or `../../db` without a trailing path is not listed.
+   Skip the copy's own name if it appears. Each name left is a stompbox module.
 3. Rewrite each such import to its subpath. For example,
    `from '../db/index.ts'` becomes `from '@danielfgray/stompbox/db'`. The
    subpath's index must export every name the copy imports from it. The index
@@ -78,6 +80,12 @@ edit, not a command. After it, the app stops receiving that module's fixes
 6. Commit the copy. Keep the `@danielfgray/stompbox/...` service keys in the
    copy as they are. They identify the services at runtime. To port a later
    fix, read the stompbox tag log for that module and apply the change by hand.
+7. Know what an edit reaches. An edit in the copy changes what your app calls
+   directly. A package module that imports the copy still runs the package's
+   code. So an edit reaches it only if you also copy that module (repeat steps
+   2 to 6 for it), or if your app provides the service under the same key.
+   Find the package modules that import a folder with
+   `rg -l "from '(\.\./)+<module>/" node_modules/@danielfgray/stompbox/src`.
 
 ## Release
 
