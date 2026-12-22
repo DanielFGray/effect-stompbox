@@ -37,10 +37,10 @@ code, because each app wrote its own. The evidence does not cover sessions.
    special files. An app that imports one module installs that module's
    optional peer dependencies and nothing else. This is the rule for every
    module. Some modules do not meet it yet (see Consequences).
-3. The source is readable TypeScript on go-to-definition. Today a git install
-   carries `src/` next to `dist/`, so the source sits in
-   `node_modules/@danielfgray/stompbox/src/`. The gap: go-to-definition opens
-   the `.d.ts` files, because the build emits no declaration maps. The
+3. The source is readable TypeScript on go-to-definition. A release carries
+   `src/` next to `dist/`, so the source sits in
+   `node_modules/@danielfgray/stompbox/src/`. The build emits declaration
+   maps that point there, so go-to-definition opens `src/*.ts`. The
    `stompbox-source` export condition works only where a tsconfig sets
    `customConditions`, and no app does.
 4. Each module has an exit. An app can copy one module's `src/<module>/`
