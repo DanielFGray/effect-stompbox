@@ -9,16 +9,17 @@ migration files. The runner (`@danielfgray/stompbox/delivery`) installs and
 upgrades every feature an app uses, the app's own migrations included, in
 one transaction, as the owner role. It records each migration with a SHA-256
 hash of its text, and refuses to run when a migration that already ran has
-changed. The package owns the `auth`, `auth_private` and `stompbox`
-schemas. The SQL API that app code and app SQL call (functions, tables and
-columns in `auth`) only grows: a release adds to it and never changes what an
-existing name means. The full design and its tests are in
-`docs/delivery/design.md`.
+changed. The package owns the `stompbox` schema, which holds the runner's own
+records. Auth tables are not a feature. The app owns them and migrates them
+with graphile-migrate; stompbox ships starter auth SQL that the app copies
+once (see the amendment below). The SQL API of each feature that the runner
+delivers only grows: a release adds to it and never changes what an existing
+name means. The full design and its tests are in `docs/delivery/design.md`.
 
 Each of these is hard to undo once apps depend on it:
 
-- **Package-owned schemas.** Apps write SQL against `auth.*`. Moving the
-  objects later breaks every app's policies and functions.
+- **Package-owned schemas.** Apps write SQL against the objects of a delivered
+  feature. Moving them later breaks every app's policies and functions.
 - **An SQL API that only grows.** An app migration released against version 1
   must still run, unchanged, on a fresh install of version 3. A rename or a
   changed meaning breaks that app's history, which cannot be edited.
@@ -39,8 +40,8 @@ Each of these is hard to undo once apps depend on it:
 
 ## Consequences
 
-- An app that adopts the package moves its session bridge objects to
-  `auth.*` (ADR 0004).
+- An app that adopts the starter auth SQL runs its copy in its own schema.
+  The bridge function names in ADR 0004 stay the contract.
 - A package release that needs a different shape adds a new name and keeps
   the old one working. Removing the old one is a decision for a major
   version, with its own migration path for apps.
@@ -49,3 +50,14 @@ Each of these is hard to undo once apps depend on it:
 - The server refuses to start when a feature in the database is behind the
   code, and starts when it is ahead, so old code keeps running during a
   deploy.
+
+## Amendment, 2026-12-21
+
+The user decided the auth tables are not delivered by the runner. An app
+owns its sessions and password tables, and migrates them with graphile-migrate
+in its own schema. stompbox ships starter SQL for them, which the app copies
+once. A copy gets no later fixes from the package. This is the same exit as
+ADR 0011: a copy of the SQL is the app's to edit.
+
+The runner stays for now. The user has not decided whether `/delivery` keeps
+its role, so the rules above still apply to any feature it delivers.
