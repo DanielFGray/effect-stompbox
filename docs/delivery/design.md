@@ -154,11 +154,14 @@ install.
 
 ### 9. The server refuses to start behind the code
 
-Each feature's code knows the last migration it ships. The visitor startup
-check (`src/visitor`) also reads the feature versions and fails with
+Each feature's code knows the last migration it ships. An app that installs
+features builds `Visitor.layerWithVersionCheck` (`src/visitor`) in place of
+`Visitor.layer`. It also reads the feature versions and fails with
 `StartupCheckFailed` when the database is behind the code. A database ahead
 of the code is accepted, because during a deploy the old code runs against
-the migrated database. This closes the release gap.
+the migrated database. This closes the release gap. An app that installs no
+features builds `Visitor.layer`, which needs no `Features` list and no file
+system.
 
 The API login holds no direct privilege on any object (check C1), so it
 cannot read `stompbox`. A function
@@ -195,7 +198,7 @@ written against version 1 and never changed.
    owner, and each statement kind of rule 5.
 4. Two runners started together on an empty database: both finish without
    error, and each migration ran once.
-5. The startup check refuses a database one migration behind the code, and
+5. The version check refuses a database one migration behind the code, and
    accepts it after the upgrade and when it is one migration ahead.
 6. After an upgrade that replaces a function body, C3 and C4 pass: the
    visitor reaches exactly the approved surface, and no default privilege

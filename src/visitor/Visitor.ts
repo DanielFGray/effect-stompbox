@@ -56,7 +56,10 @@ export class VisitorTransaction extends Context.Service<
 	{ readonly sql: SqlClient }
 >()('@danielfgray/stompbox/visitor/VisitorTransaction') {}
 
-/** The database's roles do not meet the role contract; the server does not start. */
+/**
+ * The database fails a startup check: its roles do not meet the role contract,
+ * or a feature is behind its latest migration. The server does not start.
+ */
 export class StartupCheckFailed extends Schema.TaggedError<
 	StartupCheckFailed,
 	{ readonly brand: unique symbol }
@@ -88,10 +91,9 @@ export class InvalidRequestSetting extends Schema.TaggedError<
 }) {}
 
 /**
- * Runs request code as the visitor role. Building the layer checks the role
+ * Runs request code as the visitor role. Building either layer checks the role
  * contract (checks C1 and C2, and that the API pool logs in as the API login)
- * and that no feature in `Features` is behind its latest migration, and fails
- * with `StartupCheckFailed` otherwise.
+ * and fails with `StartupCheckFailed` otherwise.
  */
 export class Visitor extends Context.Service<
 	Visitor,
@@ -161,16 +163,32 @@ export class Visitor extends Context.Service<
 						},
 					)
 				})
-			const features = yield* Features
-			const behind = yield* run(
-				Effect.flatMap(VisitorTransaction, ({ sql }) =>
-					versionsBehind(features).pipe(Effect.provideService(SqlClient, sql)),
-				),
-			).pipe(Effect.provideService(RequestSession, Option.none()))
-			if (behind.length > 0) return yield* new StartupCheckFailed({ findings: behind })
 			return { run }
 		}),
 	)
+
+	/**
+	 * `layer` for an app that installs features with `/delivery`: it also fails
+	 * with `StartupCheckFailed` when a feature in `Features` is behind its latest
+	 * migration. It provides `Visitor` itself, so nothing that runs requests
+	 * starts before the check passes.
+	 */
+	static readonly layerWithVersionCheck = Layer.effect(
+		this,
+		Effect.gen(function* () {
+			const visitor = yield* Visitor
+			const features = yield* Features
+			const behind = yield* visitor
+				.run(
+					Effect.flatMap(VisitorTransaction, ({ sql }) =>
+						versionsBehind(features).pipe(Effect.provideService(SqlClient, sql)),
+					),
+				)
+				.pipe(Effect.provideService(RequestSession, Option.none()))
+			if (behind.length > 0) return yield* new StartupCheckFailed({ findings: behind })
+			return visitor
+		}),
+	).pipe(Layer.provide(this.layer))
 }
 
 /** The names `Visitor.run` binds itself. PostgreSQL setting names ignore case. */

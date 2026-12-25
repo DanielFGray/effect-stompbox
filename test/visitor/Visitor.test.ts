@@ -1,4 +1,3 @@
-import { BunServices } from '@effect/platform-bun'
 import { assert, describe, expectTypeOf, it, layer } from '@effect/vitest'
 import {
 	Cause,
@@ -17,7 +16,6 @@ import { SqlClient } from 'effect/sql/SqlClient'
 import type { Generated } from 'kysely'
 
 import { DatabaseError, onSqlState, toDatabaseError } from '../../src/db/index.ts'
-import { Features } from '../../src/delivery/index.ts'
 import {
 	ApiPool,
 	InvalidRequestSetting,
@@ -68,14 +66,11 @@ const settings = (overrides: Record<string, string>) =>
 		}),
 	)
 
-// These tests deliver no features, so the startup version check has nothing to check.
+// The visitor layer asks for the pools and their settings, and nothing else.
 const pools = (overrides: Record<string, string> = {}) =>
-	Layer.mergeAll(
-		ApiPool.layer,
-		OwnerPool.layer,
-		Layer.succeed(Features, []),
-		BunServices.layer,
-	).pipe(Layer.provideMerge(settings(overrides)))
+	Layer.mergeAll(ApiPool.layer, OwnerPool.layer).pipe(
+		Layer.provideMerge(settings(overrides)),
+	)
 
 const live = Visitor.layer.pipe(Layer.provideMerge(pools()))
 
