@@ -15,28 +15,28 @@ branch: dfg.codes (0.6.2), setlist (0.7.0), postgres.garden (0.7.1), dfg.rocks
 - Does: typed query builder over `SqlClient`, `DatabaseError`, `onSqlState`.
 - Used by: all five apps.
 - Asks: the peer `kysely`, and a `SqlClient`.
-- Verdict: PENDING-SIX
+- Verdict: keep (operator, 2026-12-25, ts-f4154a).
 
 ## /http
 
 - Does: error classes shared by server and browser.
 - Used by: all five apps.
 - Asks: nothing beyond `effect`.
-- Verdict: PENDING-SIX
+- Verdict: keep (operator, 2026-12-25, ts-f4154a).
 
 ## /http/server
 
 - Does: failure boundary and database error answers for `HttpApi`.
 - Used by: all five apps.
 - Asks: nothing beyond `effect`; the app mounts the middleware.
-- Verdict: PENDING-SIX
+- Verdict: keep (operator, 2026-12-25, ts-f4154a).
 
 ## /http/client
 
 - Does: readable messages for API errors in the browser.
 - Used by: setlist, postgres.garden, dfg.rocks, effect-web-template.
 - Asks: nothing beyond `effect`.
-- Verdict: PENDING-SIX
+- Verdict: keep (operator, 2026-12-25, ts-f4154a).
 
 ## /visitor
 
@@ -52,7 +52,9 @@ branch: dfg.codes (0.6.2), setlist (0.7.0), postgres.garden (0.7.1), dfg.rocks
     check, and refuses to start on an error.
   - `Visitor.layer` also requires a `Features` list and a file system, which an
     app that owns its migrations fills with an empty list.
-- Verdict: PENDING-VISITOR
+- Verdict: shrink. Drop the `Features` list and the file system, keep the role
+  check as the named exception to ADR 0011 rule 2 (operator, 2026-12-25,
+  ts-5bd138; work in ts-de66ed).
 
 ## /delivery
 
@@ -88,28 +90,28 @@ branch: dfg.codes (0.6.2), setlist (0.7.0), postgres.garden (0.7.1), dfg.rocks
     `CLOUDFLARE_EMAIL_API_TOKEN` in production.
   - The app's templates. A `RateLimiter`, unless the cap is off.
   - In development, a `.ethereal` account file that the module writes.
-- Verdict: PENDING-SIX
+- Verdict: keep (operator, 2026-12-25, ts-f4154a).
 
 ## /worker
 
 - Does: runs graphile-worker in the server process; Effect tasks with job spans.
 - Used by: setlist, postgres.garden, dfg.rocks, effect-web-template.
 - Asks: peer `graphile-worker`, a connection string, a crontab file.
-- Verdict: PENDING-SIX
+- Verdict: keep (operator, 2026-12-25, ts-f4154a).
 
 ## /pageviews/server, /pageviews/client
 
 - Does: a route that logs page-view beacons, and the browser sender.
 - Used by: setlist, postgres.garden.
 - Asks: peer `isbot` on the server; the app mounts the route.
-- Verdict: PENDING-PAGEVIEWS
+- Verdict: keep (operator, 2026-12-25, ts-d85cbe).
 
 ## /liveview, /liveview/client, /liveview/mount
 
 - Does: server-rendered Effect UI patched into the browser over a WebSocket.
 - Used by: no app.
 - Asks: Bun; the app's mounts and authentication for the gateway.
-- Verdict: PENDING-LIVEVIEW
+- Verdict: keep (operator, 2026-12-25, ts-d85cbe).
 
 ## /checker
 
