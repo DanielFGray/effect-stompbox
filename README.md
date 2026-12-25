@@ -18,7 +18,7 @@ their peer dependencies, and owns everything else as plain Effect code.
 - **Server-owned UI**: `/liveview` (Effect UI rendered on the server, patched
   into the browser over a WebSocket; Bun only; `docs/liveview/`).
 
-The Postgres modules began as a survey of seven apps (`docs/matrix/`); four
+The Postgres modules began as a survey of seven apps (`docs/matrix/`); five
 apps depend on stompbox now.
 
 ## Scope
