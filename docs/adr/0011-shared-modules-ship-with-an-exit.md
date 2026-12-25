@@ -36,7 +36,9 @@ code, because each app wrote its own. The evidence does not cover sessions.
 2. Importing one module requires no checker, test setup, startup check or
    special files. An app that imports one module installs that module's
    optional peer dependencies and nothing else. This is the rule for every
-   module. Some modules do not meet it yet (see Consequences).
+   module, with one exception: building `Visitor.layer` checks the database
+   role contract, because a wrong contract lets a request bypass row-level
+   security. Some modules do not meet the rule yet (see Consequences).
 3. The source is readable TypeScript on go-to-definition. A release carries
    `src/` next to `dist/`, so the source sits in
    `node_modules/@danielfgray/stompbox/src/`. The build emits declaration
@@ -81,14 +83,16 @@ code, because each app wrote its own. The evidence does not cover sessions.
   the package module in its own code, which ADR 0008 keeps in the app. If a
   wrapper cannot express the difference, the app copies the module out
   (rule 4) and stops receiving that module's fixes.
-- Rule 2 is not met today. Importing a module runs no startup checks. Building
-  `Visitor.layer` in `/visitor` runs `startupCheck`. It checks the role
-  contract (C1, C2 and the session-login check, ADR 0002) and fails with
-  `StartupCheckFailed`. It also checks the feature versions with
-  `versionsBehind`, which returns at once when the app lists no features, as
-  every app does today. `TestApp.layer` in `/testing` always runs checker C1
-  to C8 and needs an approved `surface`. How these checks change remains an
-  open question.
+- Rule 2 is not fully met today. Importing a module runs no startup checks.
+  Building `Visitor.layer` in `/visitor` runs `startupCheck`. It checks the
+  role contract (C1, C2 and the session-login check, ADR 0002) and fails
+  with `StartupCheckFailed`. This check is the exception in rule 2. It also
+  checks the feature versions with `versionsBehind`, which returns at once
+  when the app lists no features, as every app does today. The layer still
+  requires the `Features` list and a file system, which an app without
+  delivery features should not have to provide. `TestApp.layer` in
+  `/testing` always runs checker C1 to C8 and needs an approved `surface`;
+  `/testing` is to be removed (`docs/scope.md`).
 - The same decision covers pg-sourcerer's generated Effect code. It stays
   self-contained by default, and a config switch makes it import stompbox.
   That change lives in pg-sourcerer, not in this repository.
