@@ -83,15 +83,16 @@ code, because each app wrote its own. The evidence does not cover sessions.
   the package module in its own code, which ADR 0008 keeps in the app. If a
   wrapper cannot express the difference, the app copies the module out
   (rule 4) and stops receiving that module's fixes.
-- Rule 2 is not fully met today. Importing a module runs no startup checks. Building
-  `Visitor.layer` in `/visitor` runs `startupCheck`. It checks the role
-  contract (C1, C2 and the session-login check, ADR 0002) and fails with
-  `StartupCheckFailed`. This check is the exception in rule 2. It also checks the feature versions with
-  `versionsBehind`, which returns at once when the app lists no features, as
-  every app does today. The layer still requires the `Features` list and a
-  file system, which an app without delivery features should not have to
-  provide. `TestApp.layer` in `/testing` always runs checker C1 to C8 and
-  needs an approved `surface`; `/testing` is to be removed (`docs/scope.md`).
+- Rule 2 is not fully met today. Importing a module runs no startup checks.
+  Building `Visitor.layer` in `/visitor` runs `startupCheck`. It checks the
+  role contract (C1, C2 and the session-login check, ADR 0002) and fails
+  with `StartupCheckFailed`. This check is the exception in rule 2. It also
+  checks the feature versions with `versionsBehind`, which returns at once
+  when the app lists no features, as every app does today. The layer still
+  requires the `Features` list and a file system, which an app without
+  delivery features should not have to provide. `TestApp.layer` in
+  `/testing` always runs checker C1 to C8 and needs an approved `surface`;
+  `/testing` is to be removed (`docs/scope.md`).
 - The same decision covers pg-sourcerer's generated Effect code. It stays
   self-contained by default, and a config switch makes it import stompbox.
   That change lives in pg-sourcerer, not in this repository.
