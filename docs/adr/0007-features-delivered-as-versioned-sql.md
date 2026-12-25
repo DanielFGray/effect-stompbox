@@ -47,9 +47,10 @@ Each of these is hard to undo once apps depend on it:
   version, with its own migration path for apps.
 - Migration files are limited to a subset of SQL that runs in one
   transaction, because `@effect/sql-pg` sends one statement at a time.
-- The server refuses to start when a feature in the database is behind the
-  code, and starts when it is ahead, so old code keeps running during a
-  deploy.
+- A server built with `Visitor.layerWithVersionCheck` refuses to start when
+  a feature in the database is behind the code, and starts when it is ahead,
+  so old code keeps running during a deploy. `Visitor.layer` does not check
+  versions (ADR 0011 rule 2).
 
 ## Amendment, 2026-12-21
 

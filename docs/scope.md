@@ -50,17 +50,19 @@ branch: dfg.codes (0.6.2), setlist (0.7.0), postgres.garden (0.7.1), dfg.rocks
     visitor (ADR 0002).
   - Startup: `Visitor.layer` runs checker rules C1 and C2 and a session login
     check, and refuses to start on an error.
-  - `Visitor.layer` also requires a `Features` list and a file system, which an
-    app that owns its migrations fills with an empty list.
-- Verdict: shrink. Drop the `Features` list and the file system, keep the role
-  check as the named exception to ADR 0011 rule 2 (operator, 2026-12-25,
-  ts-5bd138; work in ts-de66ed).
+  - Only for an app that installs features: `Visitor.layerWithVersionCheck`
+    also requires a `Features` list and a file system, and refuses to start
+    when the database is behind.
+- Verdict: shrunk. `Visitor.layer` asks for no `Features` list and no file
+  system, and keeps the role check as the named exception to ADR 0011 rule 2
+  (operator, 2026-12-25, ts-5bd138).
 
 ## /delivery
 
 - Does: installs and upgrades numbered SQL features.
-- Used by: all five apps import it to pass `Features = []` to `/visitor`; none
-  delivers a table with it.
+- Used by: no app delivers a table with it. All five apps still import it to
+  pass `Features = []` to `/visitor`, which the next release makes
+  unnecessary.
 - Asks: a directory of migration files per feature, a second migrate step, and
   the owner pool.
 - Verdict: keep for now (operator, 2026-12-21, ts-dfb4b0). ts-68443a asks again

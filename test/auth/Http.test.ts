@@ -32,7 +32,7 @@ import {
 } from '../../src/auth/api.ts'
 import { SessionCookie, SignedInLive } from '../../src/auth/http.ts'
 import { auth, Passwords, passwords, Sessions } from '../../src/auth/index.ts'
-import { deliver, Features } from '../../src/delivery/index.ts'
+import { deliver } from '../../src/delivery/index.ts'
 import { boundaryErrors } from '../../src/http/index.ts'
 import { DatabaseAnswers, FailureBoundaryLayer } from '../../src/http/server/index.ts'
 import {
@@ -197,7 +197,7 @@ const live = Client.layer.pipe(
 	Layer.provide(HttpServer.layerServices),
 	Layer.provideMerge(Layer.mergeAll(Visitor.layer, Passwords.layer)),
 	Layer.provideMerge(Sessions.layer),
-	Layer.provideMerge(Layer.mergeAll(install, Layer.succeed(Features, [auth, passwords]))),
+	Layer.provideMerge(install),
 	Layer.provideMerge(
 		Layer.mergeAll(
 			OwnerPool.layer,

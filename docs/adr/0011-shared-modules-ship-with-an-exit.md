@@ -86,11 +86,10 @@ code, because each app wrote its own. The evidence does not cover sessions.
 - Rule 2 is not fully met today. Importing a module runs no startup checks.
   Building `Visitor.layer` in `/visitor` runs `startupCheck`. It checks the
   role contract (C1, C2 and the session-login check, ADR 0002) and fails
-  with `StartupCheckFailed`. This check is the exception in rule 2. It also
-  checks the feature versions with `versionsBehind`, which returns at once
-  when the app lists no features, as every app does today. The layer still
-  requires the `Features` list and a file system, which an app without
-  delivery features should not have to provide. `TestApp.layer` in
+  with `StartupCheckFailed`. This check is the exception in rule 2. The
+  feature version check is not part of it: an app that installs features
+  builds `Visitor.layerWithVersionCheck`, which also requires the `Features`
+  list and a file system. `TestApp.layer` in
   `/testing` always runs checker C1 to C8 and needs an approved `surface`;
   `/testing` is to be removed (`docs/scope.md`).
 - The same decision covers pg-sourcerer's generated Effect code. It stays

@@ -16,7 +16,7 @@ import {
 	roleContract,
 	visitorReach,
 } from '../../src/checker/index.ts'
-import { deliver, Features } from '../../src/delivery/index.ts'
+import { deliver } from '../../src/delivery/index.ts'
 import {
 	ApiPool,
 	OwnerPool,
@@ -50,7 +50,7 @@ const install = Layer.effectDiscard(
 
 const live = Layer.mergeAll(Visitor.layer, Passwords.layer).pipe(
 	Layer.provideMerge(Sessions.layer),
-	Layer.provideMerge(Layer.mergeAll(install, Layer.succeed(Features, [auth, passwords]))),
+	Layer.provideMerge(install),
 	Layer.provideMerge(
 		Layer.mergeAll(
 			OwnerPool.layer,

@@ -282,7 +282,9 @@ const approvedSurface = [
 layer(live, { excludeTestServices: true })('startup check', (it) => {
 	const startVisitor = (features: ReadonlyArray<Feature>) =>
 		Layer.build(
-			Visitor.layer.pipe(Layer.provide(Layer.succeed(Features, features))),
+			Visitor.layerWithVersionCheck.pipe(
+				Layer.provide(Layer.succeed(Features, features)),
+			),
 		).pipe(Effect.asVoid, Effect.scoped)
 
 	it.effect(

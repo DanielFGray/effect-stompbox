@@ -17,7 +17,7 @@ import { handlers } from './Handlers.ts'
 // Building `Visitor` checks the role contract and refuses to start when a
 // feature in the database is behind `features`; the cartridge's migrate step
 // runs `migrate.ts` before the server starts.
-const database = Layer.mergeAll(Visitor.layer, Passwords.layer).pipe(
+const database = Layer.mergeAll(Visitor.layerWithVersionCheck, Passwords.layer).pipe(
 	Layer.provideMerge(Sessions.layer),
 	Layer.provideMerge(Layer.succeed(Features, features)),
 	Layer.provideMerge(Layer.mergeAll(OwnerPool.layer, ApiPool.layer)),
