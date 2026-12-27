@@ -89,4 +89,15 @@ describe('serialize', () => {
 		})
 		expect(serializeChildren(root.children)).toBe('<p data-lv="2"></p><!--lv:3-->x')
 	})
+
+	it('serializes textarea value prop as escaped text content instead of an attribute', () => {
+		const textarea = node({
+			id: 10,
+			tag: 'textarea',
+			props: { value: 'a < b & "c"', disabled: true },
+		})
+		expect(serializeNode(textarea)).toBe(
+			'<textarea data-lv="10" disabled="">a &lt; b &amp; "c"</textarea>',
+		)
+	})
 })

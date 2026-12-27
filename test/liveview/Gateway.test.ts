@@ -125,6 +125,120 @@ layer(
 			)
 		}).pipe(Effect.scoped),
 	)
+
+	it.effect('emits a single fatal error frame when restart budget is exceeded', () =>
+		Effect.gen(function* () {
+			const page = yield* openPage('')
+			const live = yield* connect(page.state.session)
+			yield* live.send({ type: 'hello', gen: page.state.gen, seq: 0 })
+			let crashId = page.buttons.crash
+			const waitFreshCrashId = Effect.gen(function* () {
+				const texts = new Map<number, string>()
+				const parents = new Map<number, number>()
+				while (true) {
+					const frame = yield* live.next
+					if (frame.type !== 'ops') continue
+					for (const op of frame.ops as ReadonlyArray<Record<string, unknown>>) {
+						if (op.op === 'createText') texts.set(op.id as number, op.text as string)
+						if (op.op === 'insert') parents.set(op.id as number, op.parent as number)
+					}
+					for (const [textId, text] of texts) {
+						if (text === 'crash' && parents.has(textId)) return parents.get(textId)!
+					}
+				}
+			}).pipe(Effect.timeout('5 seconds'))
+
+			// 3 crashes allowed per 60s window; 4th triggers fatal error.
+			for (let i = 0; i < 4; i++) {
+				yield* live.send(click(crashId))
+				if (i < 3) {
+					crashId = yield* waitFreshCrashId
+				}
+			}
+			const fatal = yield* live.next
+			expect(fatal).toMatchObject({ type: 'error', fatal: true })
+			// Reconnecting with seq=1 replays the whole journal: there must be
+			// exactly one fatal error frame (no duplicate from onFatal + emit).
+			const second = yield* connect(page.state.session)
+			yield* second.send({ type: 'hello', gen: page.state.gen, seq: 1 })
+			const seen: Array<typeof FrameSchema.Type> = []
+			while (true) {
+				const frame = yield* second.next.pipe(Effect.timeout('200 millis'), Effect.option)
+				if (Option.isNone(frame)) break
+				seen.push(frame.value)
+			}
+			expect(seen.filter((f) => f.type === 'error')).toHaveLength(1)
+		}).pipe(Effect.scoped),
+	)
+
+	it.effect('rejects invalid session keys and mismatched Origin headers on upgrade', () =>
+		Effect.gen(function* () {
+			const { url } = yield* Gateway
+			const wsUrl = new URL('/live?session=bad/session!', url)
+			const badSession = yield* Effect.promise(() =>
+				fetch(wsUrl, {
+					headers: {
+						upgrade: 'websocket',
+						connection: 'upgrade',
+						'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
+						'sec-websocket-version': '13',
+					},
+				}),
+			)
+			expect(badSession.status).toBe(400)
+
+			const validUrl = new URL(`/live?session=${crypto.randomUUID()}`, url)
+			const badOrigin = yield* Effect.promise(() =>
+				fetch(validUrl, {
+					headers: {
+						upgrade: 'websocket',
+						connection: 'upgrade',
+						origin: 'https://evil.example',
+						'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
+						'sec-websocket-version': '13',
+					},
+				}),
+			)
+			expect(badOrigin.status).toBe(403)
+		}),
+	)
+})
+
+const presenceEvents: Array<string> = []
+layer(
+	Layer.mergeAll(
+		Gateway.layer({
+			port: 0,
+			component: Counter,
+			props: {},
+			title: 'identity test',
+			user: (request) => request.headers.get('x-test-user') ?? undefined,
+			presence: {
+				join: (u) => Effect.sync(() => void presenceEvents.push(`join:${u}`)),
+				leave: (u) => Effect.sync(() => void presenceEvents.push(`leave:${u}`)),
+			},
+		}),
+		FetchHttpClient.layer,
+		Socket.layerWebSocketConstructorGlobal,
+	),
+	{ excludeTestServices: true },
+)('Gateway identity binding', (it) => {
+	it.effect('ignores client-claimed hello.user when upgrade has no server user', () =>
+		Effect.gen(function* () {
+			presenceEvents.length = 0
+			const page = yield* openPage('')
+			const live = yield* connect(page.state.session)
+			yield* live.send({
+				type: 'hello',
+				gen: page.state.gen,
+				seq: 0,
+				user: 'spoofed-admin',
+			})
+			yield* live.send(click(page.buttons.increment))
+			expect(yield* live.next).toMatchObject({ type: 'ops' })
+			expect(presenceEvents).toEqual([])
+		}).pipe(Effect.scoped),
+	)
 })
 
 // A field focused from `init`: the command is recorded before any browser
@@ -167,6 +281,7 @@ layer(
 		Effect.gen(function* () {
 			const live = yield* connect(crypto.randomUUID())
 			yield* live.send({ type: 'hello', gen: 0, seq: 0 })
+			expect(yield* live.next).toMatchObject({ type: 'ready', root: 1 })
 			expect(yield* live.next).toMatchObject({ type: 'reset' })
 			expect(yield* live.next).toMatchObject({ type: 'ops' })
 			expect(yield* live.next).toMatchObject({ type: 'ops', ops: [focusOp] })

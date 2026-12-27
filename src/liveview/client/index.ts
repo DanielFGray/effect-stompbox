@@ -13,7 +13,8 @@ import { LiveClient } from './Applier.ts'
  * named), or to a fresh one when the page carries no `__lv` (no SSR).
  */
 export const start = (options: { readonly mounts?: Registry | undefined } = {}): void => {
-	const url = new URL(`ws://${location.host}/live`)
+	const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
+	const url = new URL(`${protocol}//${location.host}/live`)
 	const session = window.__lv?.session
 	if (session !== undefined) url.searchParams.set('session', session)
 	new LiveClient(url.toString(), options.mounts ?? new Map()).start()

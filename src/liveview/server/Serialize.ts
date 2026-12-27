@@ -58,8 +58,10 @@ const booleanAttrs: ReadonlySet<string> = new Set([
 ])
 
 const propAttrs = (node: LiveNode): string => {
+	const isTextarea = node.tag?.toLowerCase() === 'textarea'
 	let out = ''
 	for (const [prop, attr] of reflected) {
+		if (isTextarea && prop === 'value') continue
 		const value = node.props[prop]
 		if (value === undefined) continue
 		if (booleanAttrs.has(attr)) {
@@ -87,8 +89,15 @@ export const serializeNode = (node: LiveNode): string => {
 	if (node.tag === undefined) {
 		return `<!--lv:${node.id}-->${escapeText(node.text ?? '')}`
 	}
+	const tag = node.tag.toLowerCase()
 	const open = `<${node.tag}${attrsOf(node)}>`
-	if (voidElements.has(node.tag.toLowerCase())) return open
+	if (voidElements.has(tag)) return open
+	if (tag === 'textarea') {
+		const value = node.props['value']
+		if (typeof value === 'string' || typeof value === 'number') {
+			return open + escapeText(String(value)) + `</${node.tag}>`
+		}
+	}
 	return open + serializeChildren(node.children) + `</${node.tag}>`
 }
 
