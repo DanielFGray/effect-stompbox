@@ -1,10 +1,24 @@
 import { Context, Effect, Layer, Option, Schema } from 'effect'
 
-import { onSqlState, toDatabaseError } from '../db/index.ts'
+import { DatabaseError, onSqlState, toDatabaseError } from '../db/index.ts'
 import { OwnerPool } from '../visitor/index.ts'
 import { AccountLocked, InvalidCredentials } from './api.ts'
 import { decodeRows } from './Rows.ts'
 import { Sessions } from './Sessions.ts'
+
+/** Maximum accepted UTF-8 password length before Argon2id hashing. */
+export const MAX_PASSWORD_BYTES = 1024
+
+const utf8Encoder = new TextEncoder()
+const exceedsMaxPasswordLength = (password: string): boolean =>
+	utf8Encoder.encode(password).byteLength > MAX_PASSWORD_BYTES
+
+const passwordTooLongError = () =>
+	new DatabaseError({
+		message: `Password exceeds maximum length of ${MAX_PASSWORD_BYTES} bytes`,
+		report: Option.none(),
+		cause: undefined,
+	})
 
 /**
  * Password sign-in over the feature `passwords`, on the owner pool. SQL
@@ -22,6 +36,9 @@ export class Passwords extends Context.Service<Passwords>()(
 				userId: string,
 				password: string,
 			) {
+				if (exceedsMaxPasswordLength(password)) {
+					return yield* passwordTooLongError()
+				}
 				yield* sql`select auth_private.set_password(${userId}, ${password})`.pipe(
 					toDatabaseError,
 				)
@@ -32,6 +49,9 @@ export class Passwords extends Context.Service<Passwords>()(
 			 * caller's owner transaction with the app's profile insert.
 			 */
 			const createUser = Effect.fn('Passwords.createUser')(function* (password: string) {
+				if (exceedsMaxPasswordLength(password)) {
+					return yield* passwordTooLongError()
+				}
 				const [{ id }] =
 					yield* sql`insert into auth.users default values returning id`.pipe(
 						Effect.flatMap(decodeRows(Schema.Tuple([IdRow]))),
@@ -51,6 +71,9 @@ export class Passwords extends Context.Service<Passwords>()(
 				userId: Option.Option<string>,
 				password: string,
 			) {
+				if (exceedsMaxPasswordLength(password)) {
+					return yield* new InvalidCredentials()
+				}
 				const id = Option.getOrNull(userId)
 				const [{ ok }] =
 					yield* sql`select auth_private.check_password(${id}, ${password}) as ok`.pipe(
