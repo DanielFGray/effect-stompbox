@@ -50,6 +50,8 @@ interface Segment {
 
 interface Statement {
 	readonly text: string
+	/** The statement's code with quoted text and comments removed, line breaks preserved. */
+	readonly rawCode: string
 	/** The statement's code with quoted text and comments removed, lower case. */
 	readonly code: string
 	readonly line: number
@@ -101,12 +103,15 @@ const splitStatements = (segments: ReadonlyArray<Segment>): ReadonlyArray<Statem
 		at += countLines(part)
 	}
 	const end = () => {
-		if (line !== 0)
+		if (line !== 0) {
+			const rawCode = code.trim()
 			statements.push({
 				text,
-				code: code.trim().replace(/\s+/g, ' ').toLowerCase(),
+				rawCode,
+				code: rawCode.replace(/\s+/g, ' ').toLowerCase(),
 				line,
 			})
+		}
 		text = ''
 		code = ''
 		line = 0
@@ -123,8 +128,9 @@ const splitStatements = (segments: ReadonlyArray<Segment>): ReadonlyArray<Statem
 	return statements
 }
 
+const metaCommandPattern = /^\\|\n\s*\\/
+
 const refusals: ReadonlyArray<readonly [RegExp, string]> = [
-	[/^\\|\n\s*\\/, 'psql meta-command'],
 	[/^copy\b.*\b(stdin|stdout)\b/, 'COPY through the client'],
 	[
 		/^(begin|start transaction|commit|end|rollback|abort|savepoint|release|prepare transaction)\b/,
@@ -143,7 +149,9 @@ const refuseOutsideSubset = (statement: Statement): Result.Result<void, SqlRefus
 	)
 	const reason = cascade
 		? 'CASCADE would silently drop dependent objects, such as an app policy'
-		: refusals.find(([pattern]) => pattern.test(statement.code))?.[1]
+		: metaCommandPattern.test(statement.rawCode)
+			? 'psql meta-command'
+			: refusals.find(([pattern]) => pattern.test(statement.code))?.[1]
 	return reason === undefined
 		? Result.void
 		: Result.fail(new SqlRefused({ reason, line: statement.line }))

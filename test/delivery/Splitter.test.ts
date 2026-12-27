@@ -101,6 +101,28 @@ select E'it\\'s;', 'it''s;', "semi;colon", 1::int;
 			assert.deepStrictEqual(refusal(`select 1;\n\n${sql};`), { reason, line: 3 }, sql)
 	})
 
+	it('refuses multi-line psql meta-commands without a preceding semicolon', () => {
+		assert.deepStrictEqual(refusal('select 1\n\\set ON_ERROR_STOP on;'), {
+			reason: 'psql meta-command',
+			line: 1,
+		})
+		assert.deepStrictEqual(refusal('select 1\n\n  \\i other.sql;'), {
+			reason: 'psql meta-command',
+			line: 1,
+		})
+		assert.deepStrictEqual(refusal('select 1 -- ok\n\\echo hi;'), {
+			reason: 'psql meta-command',
+			line: 1,
+		})
+	})
+
+	it('allows backslashes inside quoted text and comments', () => {
+		assert.deepStrictEqual(
+			statements("select 'a\n\\set';\n-- \\echo comment\nselect 2;"),
+			Result.succeed(["select 'a\n\\set'", '-- \\echo comment\nselect 2']),
+		)
+	})
+
 	it('accepts foreign key cascades and words inside bodies', () => {
 		assert.deepStrictEqual(
 			statements(

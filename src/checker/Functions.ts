@@ -30,13 +30,29 @@ export const c7 = Effect.fn('c7')(function* (roles: RoleContract) {
       where p.prosecdef and ${isAppObject(sql, 'pg_proc', 'p.oid', 'n.nspname')}
     ),
     entry as (
-      select f.oid, btrim(e.name, ' "') as name, e.position, count(*) over (partition by f.oid) as entries
-      from f, regexp_split_to_table(f.path, ',') with ordinality as e(name, position)
+      select f.oid,
+             case
+               when left(t.raw, 1) = '"' and right(t.raw, 1) = '"'
+                 then replace(substring(t.raw from 2 for length(t.raw) - 2), '""', '"')
+               else lower(t.raw)
+             end as name,
+             e.position,
+             count(*) over (partition by f.oid) as entries
+      from f,
+           regexp_matches(f.path, '\\s*((?:"(?:[^"]|"")*"|[^",]+)+)\\s*(?:,|$)', 'g') with ordinality as e(part, position),
+           lateral (select btrim(e.part[1]) as raw) t
       where f.path is not null
     )
     select format('function %s', f.oid::regprocedure) as object,
            'does not set search_path' as problem
     from f where f.path is null
+    union all
+    select format('function %s', f.oid::regprocedure),
+           'its search_path contains only pg_temp'
+    from f
+    where f.path is not null
+      and exists (select 1 from entry e where e.oid = f.oid and e.name = 'pg_temp')
+      and not exists (select 1 from entry e where e.oid = f.oid and e.name <> '' and e.name <> 'pg_temp')
     union all
     select format('function %s', e.oid::regprocedure),
            format('the visitor can create objects in schema %I on its search_path', e.name)
