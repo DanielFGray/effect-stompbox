@@ -248,6 +248,12 @@ export const makeLiveHost = (
 		},
 
 		insertBefore: (parent, node, ref) => {
+			if (node.parent === parent && ref === node) return
+			const previous = node.parent
+			if (previous !== undefined) {
+				const prevIndex = previous.children.indexOf(node)
+				if (prevIndex >= 0) previous.children.splice(prevIndex, 1)
+			}
 			const at = indexOfBefore(parent, ref)
 			parent.children.splice(at, 0, node)
 			node.parent = parent

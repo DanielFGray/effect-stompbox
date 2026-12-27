@@ -49,7 +49,7 @@ export class LiveClient {
 	private readonly preventDefault = new Map<number, Readonly<Record<string, boolean>>>()
 	/** The event names each node listens for: repeated `events` ops must not
 	 * stack duplicates, or a browser sends one message per repeat. */
-	private readonly listening = new Map<number, Set<string>>()
+	private readonly listening = new Map<number, Map<string, EventListener>>()
 	/** Local echo (spec 6.4). While an edit is unacknowledged, a server write of a
 	 * value the user already typed must not be applied: at any RTT above a few
 	 * milliseconds it rewinds the field and loses keystrokes. `?echo=0` turns it
@@ -115,15 +115,17 @@ export class LiveClient {
 		})
 		socket.addEventListener('message', (message) => {
 			const frame = JSON.parse(message.data) as Frame
-			if (frame.type === 'ready' && !this.adopted) {
+			if (frame.type === 'ready') {
 				this.containerId = frame.root
-				// With SSR the page already holds the nodes; adopt them and tell the
-				// server which generation they came from. Without it, only the
-				// container exists and the ops build the rest.
-				if (window.__lv !== undefined) this.adoptPage(frame.root)
-				else {
-					this.adoptRoot(frame.root)
-					this.adopted = true
+				if (!this.adopted) {
+					// With SSR the page already holds the nodes; adopt them and tell the
+					// server which generation they came from. Without it, only the
+					// container exists and the ops build the rest.
+					if (window.__lv !== undefined) this.adoptPage(frame.root)
+					else {
+						this.adoptRoot(frame.root)
+						this.adopted = true
+					}
 				}
 			}
 			if (frame.type === 'ops') this.apply(frame.ops)
@@ -320,27 +322,35 @@ export class LiveClient {
 		}
 	}
 
-	/** Attaches one listener per (node, event name). Called for the events op and
-	 * for adoption; `listening` makes a repeat a no-op. */
+	/** Attaches one listener per (node, event name) and removes listeners dropped
+	 * by a newer `events` op. */
 	private listen(
 		id: number,
 		node: HTMLElement,
 		prevent: Readonly<Record<string, boolean>>,
 	): void {
-		const names = this.listening.get(id) ?? new Set<string>()
-		this.listening.set(id, names)
-		for (const name of Object.keys(prevent)) {
-			if (names.has(name)) continue
-			names.add(name)
-			node.addEventListener(name, (event) => {
+		const handlers = this.listening.get(id) ?? new Map<string, EventListener>()
+		this.listening.set(id, handlers)
+		const next = new Set(Object.keys(prevent))
+		for (const [name, handler] of handlers) {
+			if (next.has(name)) continue
+			node.removeEventListener(name, handler)
+			handlers.delete(name)
+		}
+		for (const name of next) {
+			if (handlers.has(name)) continue
+			const handler: EventListener = (event) => {
 				if (name === 'keydown' || name === 'keyup') noteKey(event)
 				if (name === 'pointerdown') {
 					fieldState.lastPointer =
 						((event as PointerEvent).pointerType as PointerType) ?? ''
 				}
 				this.forward(node, name, event)
-			})
+			}
+			handlers.set(name, handler)
+			node.addEventListener(name, handler)
 		}
+		if (handlers.size === 0) this.listening.delete(id)
 	}
 
 	private forward(node: HTMLElement, name: string, event: Event): void {

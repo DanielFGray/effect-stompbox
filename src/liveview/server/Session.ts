@@ -131,12 +131,14 @@ export const makeSession = (options: {
 		const limiter = yield* Effect.provide(RateLimiter.make, RateLimiter.layerStoreMemory)
 		let onFatal: (() => void) | undefined
 		const fatal = (): void => {
-			onFatal?.()
 			emit({ type: 'error', fatal: true })
-			runFork(Scope.close(currentScope, Exit.void))
+			onFatal?.()
+			if (currentScope !== undefined) {
+				runFork(Scope.close(currentScope, Exit.void))
+			}
 		}
 
-		let currentScope: Scope.Closeable = yield* Scope.make()
+		let currentScope: Scope.Closeable | undefined
 		// Captured for the crash check below; the mount fiber never completes.
 		let root: Ui.Renderer.Root<any, any, any> | undefined
 		// Props outlive a mount: identity set over a connection must survive a
@@ -201,7 +203,9 @@ export const makeSession = (options: {
 								host.dropTree()
 								root = undefined
 								emit({ type: 'reset', reason: 'crashed' })
-								yield* Scope.close(currentScope, Exit.void)
+								if (currentScope !== undefined) {
+									yield* Scope.close(currentScope, Exit.void)
+								}
 								yield* mount
 							}),
 						onFailure: () => Effect.sync(fatal),
@@ -254,6 +258,8 @@ export const makeSession = (options: {
 				if (root === undefined) propsPending = true
 				else root.setProps(props)
 			},
-			close: Effect.suspend(() => Scope.close(currentScope, Exit.void)),
+			close: Effect.suspend(() =>
+				currentScope === undefined ? Effect.void : Scope.close(currentScope, Exit.void),
+			),
 		} satisfies Session
 	})

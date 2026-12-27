@@ -215,12 +215,94 @@ export const payloadOf = (
 			return controlPayload(fieldOf(target, element), event)
 		case 'compositionend':
 			return { value: String(fieldOf(target, element).value ?? '') }
+		case 'selectionchange':
+			return selectionOf(element)
+		case 'paste':
+			return pastePayload(event)
 		case 'submit': {
 			const form = (element.localName === 'form' ? element : target) as HTMLFormElement
 			return fieldsOf(form, (event as SubmitEvent).submitter ?? null)
 		}
+		case 'toggle': {
+			const e = event as ToggleEvent
+			const el = element as HTMLDetailsElement
+			const open = element.hasAttribute('popover')
+				? e.newState === 'open'
+				: el.open === true
+			const newState =
+				e.newState === 'open' || e.newState === 'closed'
+					? e.newState
+					: open
+						? 'open'
+						: 'closed'
+			const oldState =
+				e.oldState === 'open' || e.oldState === 'closed'
+					? e.oldState
+					: newState === 'open'
+						? 'closed'
+						: 'open'
+			return { open, newState, oldState }
+		}
+		case 'close':
+			return { returnValue: (element as HTMLDialogElement).returnValue ?? '' }
+		case 'cancel':
+			return { cancelable: event.cancelable === true }
+		case 'scroll':
+			return {
+				top: element.scrollTop ?? 0,
+				left: element.scrollLeft ?? 0,
+			}
+		case 'focus':
+			return { focusVisible: isFocusVisible(target) }
+		case 'blur':
+			return target === element ? { disabled: isDisabled(target) } : {}
+		case 'focusin':
+			return {
+				within: containsTarget(element, (event as FocusEvent).relatedTarget ?? null),
+			}
+		case 'focusout':
+			return {
+				within: containsTarget(element, (event as FocusEvent).relatedTarget ?? null),
+				disabled: isDisabled(target),
+			}
 		default:
 			return {}
+	}
+}
+
+const pastePayload = (event: Event) => {
+	const e = event as ClipboardEvent
+	let text = ''
+	try {
+		text = e.clipboardData?.getData('text/plain') ?? ''
+	} catch {
+		// Denied clipboard read yields empty text.
+	}
+	return { text }
+}
+
+const containsTarget = (
+	element: globalThis.Element,
+	target: EventTarget | null,
+): boolean => {
+	try {
+		return element.contains(target as Node | null)
+	} catch {
+		return false
+	}
+}
+
+const isDisabled = (target: EventTarget | null): boolean =>
+	typeof (target as globalThis.Element | null)?.matches === 'function' &&
+	(target as globalThis.Element).matches(':disabled')
+
+const isFocusVisible = (target: EventTarget | null): boolean => {
+	const element = target as globalThis.Element | null
+	if (typeof element?.matches !== 'function') return true
+	try {
+		return element.matches(':focus-visible')
+	} catch {
+		return true
 	}
 }
 

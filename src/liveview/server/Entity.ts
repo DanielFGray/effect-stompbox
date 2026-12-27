@@ -213,7 +213,6 @@ export const liveviewLayer = (options: {
 			})
 			session.setOnFatal(() => {
 				if (live !== undefined) {
-					Queue.offerUnsafe(live, number({ type: 'error', fatal: true }))
 					Queue.endUnsafe(live)
 				}
 				live = undefined
@@ -242,7 +241,7 @@ export const liveviewLayer = (options: {
 								user?: string
 							}
 							const inJournal = seq > 0 && journal.length > 0 && journal[0]!.seq <= seq
-							if (gen === session.generation()) {
+							if (gen > 0 && gen === session.generation()) {
 								// The client's adopted DOM is current: live frames only.
 							} else if (inJournal) {
 								// The client missed a bounded range: replay after its seq.
@@ -250,8 +249,17 @@ export const liveviewLayer = (options: {
 									if (entry.seq > seq) Queue.offerUnsafe(mailbox, entry.frame)
 								}
 							} else {
-								// Fresh or too stale: reset and replay the whole tree, ids
-								// intact. One ops frame carries the whole snapshot.
+								// Fresh or too stale: announce the root container id, reset,
+								// and replay the whole tree, ids intact. One ops frame
+								// carries the whole snapshot.
+								Queue.offerUnsafe(
+									mailbox,
+									number({
+										type: 'ready',
+										root: session.host.container.id,
+										gen: session.generation(),
+									}),
+								)
 								const snapshot = session.host.snapshot()
 								Queue.offerUnsafe(mailbox, number({ type: 'reset', reason: 'reconnect' }))
 								Queue.offerUnsafe(
@@ -276,7 +284,9 @@ export const liveviewLayer = (options: {
 						} else if (request.tag === 'Paint') {
 							// SSR: wait for the mount's first commit, then serialize once
 							// the commit generation stops moving, capped at the budget.
-							yield* Effect.promise(() => session.firstFrame)
+							yield* Effect.promise(() => session.firstFrame).pipe(
+								Effect.timeoutOption(Duration.seconds(5)),
+							)
 							yield* Effect.promise(async () => {
 								const budget = Date.now() + 150
 								let last = session.generation()

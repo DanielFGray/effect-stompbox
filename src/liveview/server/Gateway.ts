@@ -86,6 +86,17 @@ export interface GatewayOptions {
 				readonly leave: (user: string) => Effect.Effect<void>
 		  }
 		| undefined
+	/**
+	 * Allowed `Origin` headers on WebSocket upgrade requests. Defaults to
+	 * matching the request's `Host` header (requests without an `Origin` header
+	 * are allowed for non-browser clients).
+	 */
+	readonly allowedOrigins?:
+		| ReadonlyArray<string>
+		| ((origin: string, request: Request) => boolean)
+		| undefined
+	/** Maximum number of concurrently active session keys accepted on `/live`. */
+	readonly maxSessions?: number | undefined
 }
 
 /** `Bun.build` could not bundle the browser applier. */
@@ -148,10 +159,22 @@ const serve = (options: GatewayOptions) =>
 		/** Per-connection state: the claimed handle, and the user it joined as. */
 		const connections = new Map<Bun.ServerWebSocket<SocketData>, LiveViewHandle>()
 		const users = new Map<Bun.ServerWebSocket<SocketData>, string>()
+		const activeSessions = new Map<string, number>()
+		const maxSessions = options.maxSessions ?? DEFAULT_MAX_SESSIONS
 		/** The fiber draining each socket's Join stream. A closed socket must
 		 * interrupt it: an un-interrupted stream keeps the RPC active, so the
 		 * entity never goes idle and its mount Scope never closes. */
 		const joinFibers = new Map<Bun.ServerWebSocket<SocketData>, Fiber.Fiber<void>>()
+
+		const trackSession = (sessionKey: string): void => {
+			activeSessions.set(sessionKey, (activeSessions.get(sessionKey) ?? 0) + 1)
+		}
+
+		const releaseSession = (sessionKey: string): void => {
+			const count = (activeSessions.get(sessionKey) ?? 0) - 1
+			if (count <= 0) activeSessions.delete(sessionKey)
+			else activeSessions.set(sessionKey, count)
+		}
 
 		const joined = (socket: Bun.ServerWebSocket<SocketData>, user: string): void => {
 			users.set(socket, user)
@@ -178,7 +201,7 @@ const serve = (options: GatewayOptions) =>
 			socket: Bun.ServerWebSocket<SocketData>,
 			join: { readonly gen: number; readonly seq: number; readonly user?: string },
 		): void => {
-			const handle = client.at(socket.data.sessionKey ?? crypto.randomUUID())
+			const handle = client.at(socket.data.sessionKey)
 			connections.set(socket, handle)
 			const fiber = runFork(
 				// The stream ends when this connection is replaced (a `bye` frame
@@ -232,8 +255,15 @@ const serve = (options: GatewayOptions) =>
 				Match.discriminatorsExhaustive('type')({
 					hello: (hello) => {
 						if (connections.has(socket)) return
-						if (hello.user !== undefined) joined(socket, hello.user)
-						connect(socket, hello)
+						// Never trust a client-claimed hello.user; use the identity
+						// resolved server-side from the WebSocket upgrade request.
+						const user = socket.data.user
+						if (user !== undefined) joined(socket, user)
+						connect(socket, {
+							gen: hello.gen,
+							seq: hello.seq,
+							...(user === undefined ? {} : { user }),
+						})
 					},
 					mountResult: (message) => {
 						const handle = connections.get(socket)
@@ -287,8 +317,19 @@ const serve = (options: GatewayOptions) =>
 							})
 						}
 						if (url.pathname === '/live') {
-							const sessionKey = url.searchParams.get('session')
-							if (server.upgrade(request, { data: { sessionKey } })) return
+							if (!isAllowedOrigin(request, url, options.allowedOrigins)) {
+								return new Response('forbidden origin', { status: 403 })
+							}
+							const requested = url.searchParams.get('session')
+							if (requested !== null && !SESSION_KEY_PATTERN.test(requested)) {
+								return new Response('invalid session', { status: 400 })
+							}
+							const sessionKey = requested ?? crypto.randomUUID()
+							if (!activeSessions.has(sessionKey) && activeSessions.size >= maxSessions) {
+								return new Response('too many sessions', { status: 503 })
+							}
+							const user = options.user?.(request, sessionKey)
+							if (server.upgrade(request, { data: { sessionKey, user } })) return
 							return new Response('expected websocket', { status: 426 })
 						}
 						if (url.pathname === '/') {
@@ -301,6 +342,9 @@ const serve = (options: GatewayOptions) =>
 						return new Response('not found', { status: 404 })
 					},
 					websocket: {
+						open(socket) {
+							trackSession(socket.data.sessionKey)
+						},
 						message(socket, raw) {
 							Option.match(decodeMessage(String(raw)), {
 								onNone: () => runFork(Effect.logWarning('dropped a malformed message')),
@@ -309,6 +353,7 @@ const serve = (options: GatewayOptions) =>
 						},
 						close(socket) {
 							connections.delete(socket)
+							releaseSession(socket.data.sessionKey)
 							left(socket)
 							// End the Join RPC with the socket, or the entity stays active forever.
 							joinFibers.get(socket)?.interruptUnsafe()
@@ -324,9 +369,33 @@ const serve = (options: GatewayOptions) =>
 		return { url: server.url }
 	})
 
+const SESSION_KEY_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/
+const DEFAULT_MAX_SESSIONS = 1024
+
+const isAllowedOrigin = (
+	request: Request,
+	url: URL,
+	allowedOrigins: GatewayOptions['allowedOrigins'],
+): boolean => {
+	const origin = request.headers.get('origin')
+	if (origin === null) return true
+	if (typeof allowedOrigins === 'function') return allowedOrigins(origin, request)
+	if (allowedOrigins !== undefined) return allowedOrigins.includes(origin)
+	try {
+		const originUrl = new URL(origin)
+		if (originUrl.origin === 'null') return false
+		const expectedHost = request.headers.get('host') ?? url.host
+		return originUrl.host === expectedHost
+	} catch {
+		return false
+	}
+}
+
 interface SocketData {
-	/** The page's `__lv.session`, from the upgrade URL's ?session= param. */
-	readonly sessionKey: string | null
+	/** The validated session key, from ?session= or generated on upgrade. */
+	readonly sessionKey: string
+	/** The authenticated user resolved server-side from the upgrade request. */
+	readonly user: string | undefined
 }
 
 /** The browser applier beside this module: `.ts` from source, `.js` from the
