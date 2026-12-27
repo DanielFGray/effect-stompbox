@@ -180,8 +180,11 @@ The service `Passwords`, on the owner pool:
   back on `InvalidCredentials`: the rollback would also remove the failure
   record, and the lockout would never start.
 
-Password rules (length, breached-password lists) belong to the app's API
-schema; the feature stores any password the app accepts.
+Password rules (minimum length, breached-password lists) belong to the app's
+API schema. The service bounds only the cost of hashing: a password over 1024
+UTF-8 bytes never reaches the database. `set` and `createUser` fail with
+`InvalidOperation` (400 through the failure boundary); `signIn` answers
+`InvalidCredentials`.
 
 `AccountLocked` is a separate error, as in graphile-starter, so a caller
 learns that a name exists after 3 failed attempts: an unknown user never

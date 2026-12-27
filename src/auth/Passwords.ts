@@ -1,6 +1,7 @@
 import { Context, Effect, Layer, Option, Schema } from 'effect'
 
-import { DatabaseError, onSqlState, toDatabaseError } from '../db/index.ts'
+import { onSqlState, toDatabaseError } from '../db/index.ts'
+import { InvalidOperation } from '../http/index.ts'
 import { OwnerPool } from '../visitor/index.ts'
 import { AccountLocked, InvalidCredentials } from './api.ts'
 import { decodeRows } from './Rows.ts'
@@ -13,11 +14,11 @@ const utf8Encoder = new TextEncoder()
 const exceedsMaxPasswordLength = (password: string): boolean =>
 	utf8Encoder.encode(password).byteLength > MAX_PASSWORD_BYTES
 
-const passwordTooLongError = () =>
-	new DatabaseError({
-		message: `Password exceeds maximum length of ${MAX_PASSWORD_BYTES} bytes`,
-		report: Option.none(),
-		cause: undefined,
+const passwordTooLong = () =>
+	new InvalidOperation({
+		message: `A password can be at most ${MAX_PASSWORD_BYTES} bytes.`,
+		reason: 'invalid_input',
+		issues: [],
 	})
 
 /**
@@ -37,7 +38,7 @@ export class Passwords extends Context.Service<Passwords>()(
 				password: string,
 			) {
 				if (exceedsMaxPasswordLength(password)) {
-					return yield* passwordTooLongError()
+					return yield* passwordTooLong()
 				}
 				yield* sql`select auth_private.set_password(${userId}, ${password})`.pipe(
 					toDatabaseError,
@@ -50,7 +51,7 @@ export class Passwords extends Context.Service<Passwords>()(
 			 */
 			const createUser = Effect.fn('Passwords.createUser')(function* (password: string) {
 				if (exceedsMaxPasswordLength(password)) {
-					return yield* passwordTooLongError()
+					return yield* passwordTooLong()
 				}
 				const [{ id }] =
 					yield* sql`insert into auth.users default values returning id`.pipe(

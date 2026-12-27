@@ -33,11 +33,11 @@ describe('Passwords max length guard', () => {
 			const passwords = yield* Passwords
 			for (const bad of [asciiTooLong, utf8TooLong]) {
 				const setErr = yield* passwords.set('user-1', bad).pipe(Effect.flip)
-				expect(setErr._tag).toBe('DatabaseError')
+				expect(setErr._tag).toBe('InvalidOperation')
 				expect(setErr.message).toContain(String(MAX_PASSWORD_BYTES))
 
 				const createErr = yield* passwords.createUser(bad).pipe(Effect.flip)
-				expect(createErr._tag).toBe('DatabaseError')
+				expect(createErr._tag).toBe('InvalidOperation')
 
 				const signInErr = yield* passwords
 					.signIn(Option.some('user-1'), bad)
