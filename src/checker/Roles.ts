@@ -186,9 +186,9 @@ const ownedBy = (sql: SqlClient, role: string) => sql`
     and d.dbid in (0, (select oid from pg_database where datname = current_database()))`
 
 /**
- * Every explicit grant on a schema, table, view, sequence or function outside
- * the system schemas and outside extensions: (object, privilege, grantee oid).
- * A grantee of 0 is PUBLIC.
+ * Every explicit grant on a schema, table, view, column, sequence or function
+ * outside the system schemas and outside extensions: (object, privilege,
+ * grantee oid). A grantee of 0 is PUBLIC.
  */
 const appGrants = (sql: SqlClient) => sql`(
   select format('schema %s', n.nspname) as object, a.privilege_type as privilege, a.grantee
@@ -198,6 +198,15 @@ const appGrants = (sql: SqlClient) => sql`(
   select format('relation %s', c.oid::regclass), a.privilege_type, a.grantee
   from pg_class c join pg_namespace n on n.oid = c.relnamespace, aclexplode(c.relacl) a
   where ${isAppObject(sql, 'pg_class', 'c.oid', 'n.nspname')}
+  union all
+  select format('column %s.%I', c.oid::regclass, col.attname), a.privilege_type, a.grantee
+  from pg_attribute col
+    join pg_class c on c.oid = col.attrelid
+    join pg_namespace n on n.oid = c.relnamespace,
+    aclexplode(col.attacl) a
+  where not col.attisdropped
+    and col.attacl is not null
+    and ${isAppObject(sql, 'pg_class', 'c.oid', 'n.nspname')}
   union all
   select format('function %s', p.oid::regprocedure), a.privilege_type, a.grantee
   from pg_proc p join pg_namespace n on n.oid = p.pronamespace, aclexplode(p.proacl) a
