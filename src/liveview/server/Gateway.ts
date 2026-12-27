@@ -60,7 +60,13 @@ export interface GatewayOptions {
 	readonly title: string
 	/** CSS for the page's `<style>`. */
 	readonly styles?: string | undefined
-	/** The SSR page's claimed user. Without one the connection is anonymous. */
+	/**
+	 * Who a request is from; undefined is anonymous. It runs for `GET /`, to put
+	 * the name in the page, and again on the `/live` upgrade, which alone sets
+	 * the connection's identity: a `user` in the client's `hello` is ignored.
+	 * The upgrade URL carries only `?session=`, not the page's query, so read
+	 * the identity from a cookie or a header.
+	 */
 	readonly user?:
 		| ((request: Request, sessionKey: string) => string | undefined)
 		| undefined
@@ -95,7 +101,12 @@ export interface GatewayOptions {
 		| ReadonlyArray<string>
 		| ((origin: string, request: Request) => boolean)
 		| undefined
-	/** Maximum number of concurrently active session keys accepted on `/live`. */
+	/**
+	 * The most sessions held in memory at once (default 1024). A session counts
+	 * from its first `GET /` or `hello` until its entity idles out
+	 * (`entityMaxIdleTime`), connected or not. Past it, `GET /` answers 503 and
+	 * a new session's socket closes with 1013.
+	 */
 	readonly maxSessions?: number | undefined
 }
 
@@ -124,6 +135,7 @@ export class Gateway extends Context.Service<Gateway, { readonly url: URL }>()(
 					props: options.props,
 					identify: options.identify,
 					entityMaxIdleTime: options.entityMaxIdleTime,
+					maxSessions: options.maxSessions,
 					layer: options.layer,
 					mounts: options.mounts,
 				}),
@@ -159,22 +171,10 @@ const serve = (options: GatewayOptions) =>
 		/** Per-connection state: the claimed handle, and the user it joined as. */
 		const connections = new Map<Bun.ServerWebSocket<SocketData>, LiveViewHandle>()
 		const users = new Map<Bun.ServerWebSocket<SocketData>, string>()
-		const activeSessions = new Map<string, number>()
-		const maxSessions = options.maxSessions ?? DEFAULT_MAX_SESSIONS
 		/** The fiber draining each socket's Join stream. A closed socket must
 		 * interrupt it: an un-interrupted stream keeps the RPC active, so the
 		 * entity never goes idle and its mount Scope never closes. */
 		const joinFibers = new Map<Bun.ServerWebSocket<SocketData>, Fiber.Fiber<void>>()
-
-		const trackSession = (sessionKey: string): void => {
-			activeSessions.set(sessionKey, (activeSessions.get(sessionKey) ?? 0) + 1)
-		}
-
-		const releaseSession = (sessionKey: string): void => {
-			const count = (activeSessions.get(sessionKey) ?? 0) - 1
-			if (count <= 0) activeSessions.delete(sessionKey)
-			else activeSessions.set(sessionKey, count)
-		}
 
 		const joined = (socket: Bun.ServerWebSocket<SocketData>, user: string): void => {
 			users.set(socket, user)
@@ -210,6 +210,9 @@ const serve = (options: GatewayOptions) =>
 					Effect.sync(() => send(socket, frame)),
 				).pipe(
 					Effect.andThen(Effect.sync(() => socket.close(1000, 'stream ended'))),
+					Effect.catchTag('TooManySessions', () =>
+						Effect.sync(() => socket.close(1013, 'too many sessions')),
+					),
 					Effect.catchCause((cause) =>
 						Effect.logError('join stream failed', cause).pipe(
 							Effect.andThen(Effect.sync(() => socket.close(1011, 'session failed'))),
@@ -325,26 +328,27 @@ const serve = (options: GatewayOptions) =>
 								return new Response('invalid session', { status: 400 })
 							}
 							const sessionKey = requested ?? crypto.randomUUID()
-							if (!activeSessions.has(sessionKey) && activeSessions.size >= maxSessions) {
-								return new Response('too many sessions', { status: 503 })
-							}
 							const user = options.user?.(request, sessionKey)
 							if (server.upgrade(request, { data: { sessionKey, user } })) return
 							return new Response('expected websocket', { status: 426 })
 						}
 						if (url.pathname === '/') {
 							const sessionKey = crypto.randomUUID()
-							const html = await runPromise(
-								page(sessionKey, options.user?.(request, sessionKey)),
+							return runPromise(
+								page(sessionKey, options.user?.(request, sessionKey)).pipe(
+									Effect.map(
+										(html) =>
+											new Response(html, { headers: { 'content-type': 'text/html' } }),
+									),
+									Effect.catchTag('TooManySessions', () =>
+										Effect.succeed(new Response('too many sessions', { status: 503 })),
+									),
+								),
 							)
-							return new Response(html, { headers: { 'content-type': 'text/html' } })
 						}
 						return new Response('not found', { status: 404 })
 					},
 					websocket: {
-						open(socket) {
-							trackSession(socket.data.sessionKey)
-						},
 						message(socket, raw) {
 							Option.match(decodeMessage(String(raw)), {
 								onNone: () => runFork(Effect.logWarning('dropped a malformed message')),
@@ -353,7 +357,6 @@ const serve = (options: GatewayOptions) =>
 						},
 						close(socket) {
 							connections.delete(socket)
-							releaseSession(socket.data.sessionKey)
 							left(socket)
 							// End the Join RPC with the socket, or the entity stays active forever.
 							joinFibers.get(socket)?.interruptUnsafe()
@@ -370,7 +373,6 @@ const serve = (options: GatewayOptions) =>
 	})
 
 const SESSION_KEY_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/
-const DEFAULT_MAX_SESSIONS = 1024
 
 const isAllowedOrigin = (
 	request: Request,

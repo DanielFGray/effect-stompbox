@@ -347,11 +347,12 @@ required: the gateway decodes every client message with the `WireMessage` Schema
 current and it sends nothing; different means it sends `reset` and then a snapshot of the
 tree as ops, which is the same recovery path a crash and a reconnect use.
 
-`hello` may also carry `user?: string`, a display handle copied from the SSR page's
-`__lv.user` (`?user=`, or a guest name derived from the session key). The gateway passes it
-on `Join`; the entity maps it to the root's props through the host's `identify` hook, so the
-component learns who is viewing a durable session without a remount. It is **not
-authentication** — the value is client-supplied. Presence is a transport fact, not a wire
+`hello` may also carry `user?: string`, copied from the SSR page's `__lv.user`. The render
+gateway ignores it. The connection's identity is what the host's `user` option returns for
+the `/live` upgrade request; that request's URL carries only `?session=`, so the host reads
+the identity from a cookie or a header. The gateway passes it on `Join`, and the entity maps
+it to the root's props through the host's `identify` hook, so the component learns who is
+viewing a durable session without a remount. Presence is a transport fact, not a wire
 message: the render gateway joins the room on `hello` and leaves on socket close, exactly as
 the semantic SSE handler joins on subscribe and leaves on `onExit`. Both share one
 connection-counted room, so two tabs of one name are one presence.

@@ -164,9 +164,8 @@ export const WireMessage = Schema.Union([
 		 */
 		seq: Schema.Int,
 		/**
-		 * The display name this connection claims, from the SSR page's
-		 * `__lv.user`. The session turns it into the root's props, so a durable
-		 * session can be viewed by whoever connects. Not authentication.
+		 * The display name from the SSR page's `__lv.user`. The gateway ignores
+		 * it: identity comes from `GatewayOptions.user` on the upgrade request.
 		 */
 		user: Schema.optionalKey(Schema.String),
 	}),

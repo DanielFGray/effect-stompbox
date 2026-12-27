@@ -115,6 +115,55 @@ export const LiveView = Entity.make('LiveView', [
 ])
 
 // ---------------------------------------------------------------------------
+// The bound on resident sessions.
+// ---------------------------------------------------------------------------
+
+/** A new session was refused: the process already holds `maxSessions`. */
+export class TooManySessions extends Schema.TaggedError<
+	TooManySessions,
+	{ readonly brand: unique symbol }
+>()('TooManySessions', {}) {}
+
+const DEFAULT_MAX_SESSIONS = 1024
+
+/**
+ * The session keys this process holds. A session costs memory from its
+ * entity's activation until the entity idles out, with or without a socket, so
+ * a key is held for that long. A key is also held while a request that may
+ * activate it is in flight, so concurrent requests cannot pass the bound.
+ */
+class SessionSlots extends Context.Service<SessionSlots>()(
+	'@danielfgray/stompbox/liveview/SessionSlots',
+	{
+		make: (max: number) =>
+			Effect.sync(() => {
+				const held = new Set<string>()
+				const resident = new Set<string>()
+				return {
+					/** Holds `key`, unless it is new and the process is full. */
+					admit: (key: string): boolean => {
+						if (!held.has(key) && held.size >= max) return false
+						held.add(key)
+						return true
+					},
+					activated: (key: string): void => {
+						held.add(key)
+						resident.add(key)
+					},
+					closed: (key: string): void => {
+						held.delete(key)
+						resident.delete(key)
+					},
+					/** Frees a held key whose request ended without activating it. */
+					abandon: (key: string): void => {
+						if (!resident.has(key)) held.delete(key)
+					},
+				}
+			}),
+	},
+) {}
+
+// ---------------------------------------------------------------------------
 // The client handle the gateway consumes.
 // ---------------------------------------------------------------------------
 
@@ -125,7 +174,8 @@ export type LiveFrame = typeof FrameSchema.Type
  * Addresses one session's entity: `join` streams frames for one connection
  * (ending after a replacement's `bye`), `event` forwards one browser event
  * (serialized per entity by the mailbox), and `paint` serializes the current
- * tree for the SSR page.
+ * tree for the SSR page. `join` and `paint` are the calls that create a
+ * session, and fail with `TooManySessions` when the process is full.
  */
 export class LiveViewClient extends Context.Service<LiveViewClient>()(
 	'@danielfgray/stompbox/liveview/LiveViewClient',
@@ -133,14 +183,23 @@ export class LiveViewClient extends Context.Service<LiveViewClient>()(
 		make: Effect.gen(function* () {
 			const sharding = yield* Sharding.Sharding
 			const factory = yield* sharding.makeClient(LiveView)
+			const slots = yield* SessionSlots
 			return {
 				at: (sessionId: string) => {
 					const client = factory(sessionId)
+					const abandon = Effect.sync(() => slots.abandon(sessionId))
+					const admit = Effect.suspend(() =>
+						slots.admit(sessionId) ? Effect.void : Effect.fail(new TooManySessions()),
+					)
 					return {
-						join: client.Join,
+						join: (payload: Parameters<typeof client.Join>[0]) =>
+							Stream.fromEffect(admit).pipe(
+								Stream.flatMap(() => client.Join(payload)),
+								Stream.ensuring(abandon),
+							),
 						event: client.Event,
 						result: client.Result,
-						paint: client.Paint({}),
+						paint: admit.pipe(Effect.andThen(client.Paint({})), Effect.ensuring(abandon)),
 					}
 				},
 			}
@@ -162,6 +221,8 @@ export const liveviewLayer = (options: {
 	readonly props: unknown
 	/** How long an entity with no requests stays resident. */
 	readonly entityMaxIdleTime?: Duration.Input | undefined
+	/** The most sessions held at once, idle ones included (default 1024). */
+	readonly maxSessions?: number | undefined
 	/** Mount-level services every session shares; see makeSession. */
 	readonly layer?: Layer.Layer<never> | undefined
 	/**
@@ -184,6 +245,11 @@ export const liveviewLayer = (options: {
 		Layer.provide(ShardingConfig.layer({ entityMaxIdleTime: idleTime })),
 	)
 
+	const slots = Layer.effect(
+		SessionSlots,
+		SessionSlots.make(options.maxSessions ?? DEFAULT_MAX_SESSIONS),
+	)
+
 	const entityHandlers = LiveView.toLayerQueue(
 		Effect.gen(function* () {
 			// The behaviour runs once per entity activation, and the mailbox
@@ -196,6 +262,10 @@ export const liveviewLayer = (options: {
 				mounts: options.mounts,
 			})
 			yield* Effect.addFinalizer(() => session.close)
+			const { entityId } = yield* Entity.CurrentAddress
+			const held = yield* SessionSlots
+			held.activated(entityId)
+			yield* Effect.addFinalizer(() => Effect.sync(() => held.closed(entityId)))
 
 			const journal: Array<{ seq: number; frame: Frame }> = []
 			let lastSeq = 0
@@ -326,10 +396,10 @@ export const liveviewLayer = (options: {
 				})
 		}),
 		{ maxIdleTime: idleTime },
-	).pipe(Layer.provide(cluster))
+	).pipe(Layer.provide([cluster, slots]))
 
 	const clientLayer = Layer.effect(LiveViewClient, LiveViewClient.make).pipe(
-		Layer.provide(cluster),
+		Layer.provide([cluster, slots]),
 	)
 
 	return Layer.mergeAll(entityHandlers, clientLayer)

@@ -204,6 +204,59 @@ layer(
 	)
 })
 
+layer(
+	Layer.mergeAll(
+		Gateway.layer({
+			port: 0,
+			component: Counter,
+			props: {},
+			title: 'limit test',
+			maxSessions: 1,
+			entityMaxIdleTime: '500 millis',
+		}),
+		FetchHttpClient.layer,
+		Socket.layerWebSocketConstructorGlobal,
+	),
+	{ excludeTestServices: true },
+)('Gateway session limit', (it) => {
+	it.effect(
+		'holds a session with no socket until its entity idles out',
+		() =>
+			Effect.gen(function* () {
+				const { url } = yield* Gateway
+				const status = HttpClient.get(url).pipe(Effect.map((response) => response.status))
+				const page = yield* openPage('')
+
+				// No socket was opened, and the session still counts.
+				assert.strictEqual(yield* status, 503)
+				const other = yield* connect(crypto.randomUUID())
+				yield* other.send({ type: 'hello', gen: 0, seq: 0 })
+				assert.strictEqual((yield* Effect.flip(other.next))._tag, 'SocketError')
+
+				// The held session can still connect.
+				const live = yield* connect(page.state.session)
+				yield* live.send({ type: 'hello', gen: page.state.gen, seq: 0 })
+				yield* live.send(click(page.buttons.increment))
+				expect(yield* live.next).toMatchObject({ type: 'ops' })
+			}).pipe(
+				Effect.scoped,
+				// With its socket closed, the entity idles out and frees the slot.
+				Effect.andThen(
+					Effect.gen(function* () {
+						const { url } = yield* Gateway
+						yield* HttpClient.get(url).pipe(
+							Effect.map((response) => response.status),
+							Effect.delay('500 millis'),
+							Effect.repeat({ until: (status) => status === 200 }),
+							Effect.timeout('20 seconds'),
+						)
+					}),
+				),
+			),
+		30_000,
+	)
+})
+
 const presenceEvents: Array<string> = []
 layer(
 	Layer.mergeAll(
