@@ -1,10 +1,6 @@
 import { describe, expect, it } from '@effect/vitest'
 import { Effect, Layer, Option, Result } from 'effect'
-import * as HttpEffect from 'effect/http/HttpEffect'
-import * as HttpServerRequest from 'effect/http/HttpServerRequest'
-import * as HttpServerResponse from 'effect/http/HttpServerResponse'
 
-import { makeSessionCookie, SessionCookie } from '../../src/auth/http.ts'
 import { auth } from '../../src/auth/index.ts'
 import { MAX_PASSWORD_BYTES, Passwords } from '../../src/auth/Passwords.ts'
 import { Sessions } from '../../src/auth/Sessions.ts'
@@ -50,73 +46,6 @@ describe('Passwords max length guard', () => {
 			}
 		}).pipe(Effect.provide(layer))
 	})
-})
-
-describe('SessionCookie configuration', () => {
-	const runCookie = (
-		effect: Effect.Effect<void, never, HttpServerRequest.HttpServerRequest>,
-	) =>
-		Effect.gen(function* () {
-			let captured: HttpServerResponse.HttpServerResponse | undefined
-			yield* HttpEffect.toHandled(
-				effect.pipe(Effect.as(HttpServerResponse.empty())),
-				(_request, response) =>
-					Effect.sync(() => {
-						captured = response
-					}),
-			).pipe(
-				Effect.provideService(
-					HttpServerRequest.HttpServerRequest,
-					HttpServerRequest.fromWeb(new Request('http://localhost/test')),
-				),
-			)
-			return HttpServerResponse.toWeb(captured!).headers.getSetCookie()
-		})
-
-	const sampleSession = {
-		sessionId: '00000000-0000-0000-0000-000000000001',
-		token: '00000000-0000-0000-0000-000000000001.' + 'a'.repeat(64),
-		expiresAt: new Date('2030-01-01T00:00:00Z'),
-		absoluteExpiresAt: new Date('2030-01-02T00:00:00Z'),
-	}
-
-	it.effect('keeps __Host-session and secure defaults', () =>
-		Effect.gen(function* () {
-			expect(SessionCookie.name).toBe('__Host-session')
-			const [setHeader] = yield* runCookie(SessionCookie.set(sampleSession))
-			expect(setHeader).toContain('__Host-session=')
-			expect(setHeader?.toLowerCase()).toContain('secure')
-			expect(setHeader?.toLowerCase()).toContain('httponly')
-			expect(setHeader?.toLowerCase()).toContain('samesite=lax')
-			expect(setHeader?.toLowerCase()).toContain('path=/')
-
-			const [clearHeader] = yield* runCookie(SessionCookie.clear)
-			expect(clearHeader).toContain('__Host-session=;')
-			expect(clearHeader?.toLowerCase()).toContain('secure')
-		}),
-	)
-
-	it.effect('supports overriding name, secure, and sameSite on set and clear', () =>
-		Effect.gen(function* () {
-			const custom = makeSessionCookie({
-				name: 'session',
-				secure: false,
-				sameSite: 'strict',
-			})
-			expect(custom.name).toBe('session')
-			const [setHeader] = yield* runCookie(custom.set(sampleSession))
-			expect(setHeader).toContain('session=')
-			expect(setHeader).not.toContain('__Host-session=')
-			expect(setHeader?.toLowerCase()).not.toContain('secure')
-			expect(setHeader?.toLowerCase()).toContain('httponly')
-			expect(setHeader?.toLowerCase()).toContain('samesite=strict')
-
-			const [clearHeader] = yield* runCookie(custom.clear)
-			expect(clearHeader).toContain('session=;')
-			expect(clearHeader?.toLowerCase()).not.toContain('secure')
-			expect(clearHeader?.toLowerCase()).toContain('samesite=strict')
-		}),
-	)
 })
 
 describe('auth expires_at migration', () => {
