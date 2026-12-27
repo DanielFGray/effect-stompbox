@@ -255,6 +255,24 @@ suite('EmailDelivery', () => {
 			expect(Schema.isSchemaError(error)).toBe(true)
 		}),
 	)
+
+	it.live('fails at layer build when a template has invalid template syntax', () =>
+		Effect.gen(function* () {
+			const error = yield* Layer.build(
+				deliveryWith({
+					templates: {
+						...templates,
+						'notice.mjml': mjmlPage('<% if (true { %>'),
+					},
+				}).pipe(
+					Layer.provide(Layer.mergeAll(Mailer.layerCapture, Limiter, BunServices.layer)),
+					Layer.provide(MailCapture.layer),
+				),
+			).pipe(Effect.flip, Effect.scoped)
+			expect(error).toBeInstanceOf(MailTemplateError)
+			expect(error.template).toBe('notice.mjml')
+		}),
+	)
 })
 
 suite('mail provider selection', () => {

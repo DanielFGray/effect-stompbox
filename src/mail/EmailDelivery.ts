@@ -14,8 +14,6 @@ import {
 	SchemaAST,
 } from 'effect'
 import { RateLimiter, type RateLimiterError } from 'effect/persistence/RateLimiter'
-import { convert } from 'html-to-text'
-import template from 'lodash.template'
 
 import { type MailDeliveryError, Mailer, MailMessage } from './Mailer.ts'
 
@@ -198,23 +196,60 @@ const make = Effect.fnUntraced(function* (
 	const limiter = options.cap === false ? Option.none() : Option.some(yield* RateLimiter)
 	const cap = { ...defaultCap, ...options.cap }
 	const loaded = yield* loadSources(options)
-	const mjml = yield* Effect.tryPromise({
-		try: () => import('mjml').then((module) => module.default),
-		catch: (cause) =>
-			new MailTemplateError({
-				template: '',
-				message: 'Could not load mjml, an optional peer dependency of the mail subpath',
-				cause,
+	const [mjml, convert, template] = yield* Effect.all([
+		Effect.tryPromise({
+			try: () => import('mjml').then((module) => module.default),
+			catch: (cause) =>
+				new MailTemplateError({
+					template: '',
+					message: 'Could not load mjml, an optional peer dependency of the mail subpath',
+					cause,
+				}),
+		}),
+		Effect.tryPromise({
+			try: () => import('html-to-text').then((module) => module.convert),
+			catch: (cause) =>
+				new MailTemplateError({
+					template: '',
+					message:
+						'Could not load html-to-text, an optional peer dependency of the mail subpath',
+					cause,
+				}),
+		}),
+		Effect.tryPromise({
+			try: () => import('lodash.template').then((module) => module.default),
+			catch: (cause) =>
+				new MailTemplateError({
+					template: '',
+					message:
+						'Could not load lodash.template, an optional peer dependency of the mail subpath',
+					cause,
+				}),
+		}),
+	])
+	const compiled = yield* Effect.forEach(loaded, ({ kind, source }) =>
+		Effect.try({
+			try: () => ({
+				kind,
+				renderTemplate: template(source, { escape: /\[\[([\s\S]+?)\]\]/g }),
 			}),
-	})
+			catch: (cause) =>
+				new MailTemplateError({
+					template: kind.template,
+					message:
+						'The template reads a variable that its kind does not declare, or is malformed',
+					cause,
+				}),
+		}),
+	)
 	const render = Effect.fnUntraced(function* (
 		name: string,
-		source: string,
+		renderTemplate: (data?: object) => string,
 		variables: { readonly [name: string]: MailValue },
 	) {
 		const document = yield* Effect.try({
 			try: () =>
-				template(source, { escape: /\[\[([\s\S]+?)\]\]/g })({
+				renderTemplate({
 					...options.brand,
 					...variables,
 				}),
@@ -251,8 +286,8 @@ const make = Effect.fnUntraced(function* (
 	})
 
 	// Every declared template must compile now, with a sample for each variable.
-	yield* Effect.forEach(loaded, ({ kind, source }) =>
-		render(kind.template, source, kind.sample),
+	yield* Effect.forEach(compiled, ({ kind, renderTemplate }) =>
+		render(kind.template, renderTemplate, kind.sample),
 	)
 
 	/** The job's recipients that are still under the per-address cap. */
@@ -281,7 +316,7 @@ const make = Effect.fnUntraced(function* (
 
 	return EmailDelivery.of({
 		send: Effect.fn('EmailDelivery.send')(function* (job: MailJob) {
-			const found = Arr.findFirst(loaded, ({ kind }) => kind.template === job.template)
+			const found = Arr.findFirst(compiled, ({ kind }) => kind.template === job.template)
 			if (Option.isNone(found)) {
 				return yield* new MailTemplateError({
 					template: job.template,
@@ -293,7 +328,7 @@ const make = Effect.fnUntraced(function* (
 			if (!Arr.isReadonlyArrayNonEmpty(recipients)) return
 			const { html, text } = yield* render(
 				job.template,
-				found.value.source,
+				found.value.renderTemplate,
 				job.variables,
 			)
 			yield* mailer.send(

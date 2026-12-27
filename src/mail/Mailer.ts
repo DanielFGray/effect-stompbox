@@ -12,7 +12,6 @@ import {
 	Ref,
 	Schema,
 } from 'effect'
-import { createTestAccount, createTransport, getTestMessageUrl } from 'nodemailer'
 
 export class MailMessage extends Schema.Class<
 	MailMessage,
@@ -149,7 +148,18 @@ export class Mailer extends Context.Service<
 		).pipe(Layer.provideMerge(MailCapture.layer))
 }
 
+const loadNodemailer = Effect.tryPromise({
+	try: () => import('nodemailer'),
+	catch: (cause) =>
+		new MailDeliveryError({
+			message:
+				'Could not load nodemailer, an optional peer dependency of the mail subpath',
+			cause,
+		}),
+})
+
 const smtpMailer = Effect.fnUntraced(function* (settings: SmtpSettings, from: string) {
+	const { createTransport, getTestMessageUrl } = yield* loadNodemailer
 	const transport = yield* Effect.acquireRelease(
 		Effect.try({
 			try: () =>
@@ -220,6 +230,7 @@ const etherealMailer = Effect.fnUntraced(function* (options: {
 				.readFileString(filename)
 				.pipe(Effect.flatMap(Schema.decodeEffect(Schema.fromJsonString(EtherealAccount))))
 		: Effect.gen(function* () {
+				const { createTestAccount } = yield* loadNodemailer
 				const created = yield* Effect.tryPromise({
 					try: () => createTestAccount(),
 					catch: (cause) =>
