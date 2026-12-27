@@ -2,6 +2,8 @@ import { BunServices } from '@effect/platform-bun'
 import { expect, it, suite } from '@effect/vitest'
 import { ConfigProvider, Effect, FileSystem, Layer, Schema } from 'effect'
 import { layerStoreMemory, make, RateLimiter } from 'effect/persistence/RateLimiter'
+import template from 'lodash.template'
+import { vi } from 'vitest'
 
 import {
 	EmailDelivery,
@@ -12,6 +14,12 @@ import {
 	MailTemplateError,
 	queuedEmail,
 } from '../../src/mail/index.ts'
+
+// The real compiler, with its calls counted.
+vi.mock('lodash.template', async (importOriginal) => {
+	const real = await importOriginal<{ default: typeof import('lodash.template') }>()
+	return { default: vi.fn(real.default) }
+})
 
 const mjmlPage = (body: string) =>
 	`<mjml><mj-body><mj-section><mj-column><mj-text>${body}</mj-text></mj-column></mj-section></mj-body></mjml>`
@@ -256,22 +264,23 @@ suite('EmailDelivery', () => {
 		}),
 	)
 
-	it.live('fails at layer build when a template has invalid template syntax', () =>
+	it.live('compiles no template after the layer is built', () =>
 		Effect.gen(function* () {
-			const error = yield* Layer.build(
-				deliveryWith({
-					templates: {
-						...templates,
-						'notice.mjml': mjmlPage('<% if (true { %>'),
-					},
-				}).pipe(
-					Layer.provide(Layer.mergeAll(Mailer.layerCapture, Limiter, BunServices.layer)),
-					Layer.provide(MailCapture.layer),
+			vi.mocked(template).mockClear()
+			const delivery = yield* EmailDelivery
+			yield* delivery.send(verifyJob('a@example.invalid'))
+			yield* delivery.send(verifyJob('b@example.invalid'))
+			expect(template).not.toHaveBeenCalled()
+		}).pipe(
+			Effect.provide(
+				Layer.provideMerge(
+					deliveryWith({}),
+					Layer.mergeAll(Mailer.layerCapture, Limiter, BunServices.layer).pipe(
+						Layer.provideMerge(MailCapture.layer),
+					),
 				),
-			).pipe(Effect.flip, Effect.scoped)
-			expect(error).toBeInstanceOf(MailTemplateError)
-			expect(error.template).toBe('notice.mjml')
-		}),
+			),
+		),
 	)
 })
 
